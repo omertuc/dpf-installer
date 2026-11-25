@@ -15,6 +15,8 @@ if [[ "$WORKER_COUNT" == "0" ]]; then
   exit 0
 fi
 require_workers
+# Before the workers join, so they don't reboot for it.
+apply_simulated_dpu_hosts
 
 apply_manifest "$(manifest workers/provisioning.yaml)"
 

@@ -8,6 +8,7 @@ require_cluster
 require_vars \
   DPF_HELM_REPO DPF_VERSION \
   HOST_CLUSTER_API NODES_MTU TARGETCLUSTER_API_SERVER_PORT FLANNEL_POD_CIDR
+require_simulated_dpus
 
 if is_zero_trust; then
   require_zero_trust

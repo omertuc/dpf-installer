@@ -40,3 +40,4 @@ spec:
     disableHostNetworkReadyNoExecuteTaints: false
   flannel:
     podCIDR: ${FLANNEL_POD_CIDR}
+  ${SIMULATED_DPU_OVS_CNI_CONFIG}

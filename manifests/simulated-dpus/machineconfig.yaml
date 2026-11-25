@@ -1,0 +1,48 @@
+# Simulated DPUs (SIMULATED_DPUS_ONLY=true): every DPU host is a dpusimaas host VM. This makes the
+# VM's igb pair a BlueField-3 (dpusim-bf3-host.sh), names its link to the DPU agent tmfifo_net0
+# (99-dpusim.rules) and tells it where dpusimaas is. Only the worker-dpu pool gets it, so other
+# workers neither change nor reboot.
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfig
+metadata:
+  name: 99-worker-dpu-simulated-dpu
+  labels:
+    machineconfiguration.openshift.io/role: worker-dpu
+spec:
+  config:
+    ignition:
+      version: 3.2.0
+    storage:
+      files:
+        - path: /usr/local/bin/dpusim-bf3-host
+          mode: 493
+          overwrite: true
+          contents:
+            source: data:text/plain;charset=utf-8;base64,${SIMULATED_DPU_HOST_SCRIPT_B64}
+        - path: /etc/udev/rules.d/99-dpusim.rules
+          mode: 420
+          overwrite: true
+          contents:
+            source: data:text/plain;charset=utf-8;base64,${SIMULATED_DPU_UDEV_RULES_B64}
+        - path: /etc/dpusim/dpusimaas.env
+          mode: 420
+          overwrite: true
+          contents:
+            source: data:text/plain;charset=utf-8;base64,${SIMULATED_DPU_DPUSIMAAS_ENV_B64}
+    systemd:
+      units:
+        - name: dpusim-bf3-host.service
+          enabled: true
+          contents: |
+            [Unit]
+            Description=Simulated BlueField-3 on this DPU host VM (SIMULATED_DPUS_ONLY)
+            After=systemd-udev-settle.service NetworkManager.service
+            Before=kubelet-dependencies.target
+
+            [Service]
+            Type=oneshot
+            RemainAfterExit=yes
+            ExecStart=/usr/local/bin/dpusim-bf3-host
+
+            [Install]
+            WantedBy=multi-user.target

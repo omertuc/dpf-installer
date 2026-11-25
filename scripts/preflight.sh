@@ -26,7 +26,10 @@ validate_dpu_hardware
 # fails before anything is installed when a host has more than one
 # BlueField-3 or a non-dual-port one. Skipped for hosts whose BMC does not
 # expose the inventories; the workers phase remains the backstop.
-if ! is_zero_trust && (( ${WORKER_COUNT:-0} > 0 )); then
+# Simulated DPU hosts have no physical BlueField to inventory.
+if is_simulated_dpus; then
+  log "SIMULATED_DPUS_ONLY=true: skipping the BMC DPU hardware check"
+elif ! is_zero_trust && (( ${WORKER_COUNT:-0} > 0 )); then
   _wi=1
   while (( _wi <= WORKER_COUNT )); do
     if (( _wi == 1 )); then

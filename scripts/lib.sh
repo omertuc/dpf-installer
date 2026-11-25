@@ -76,6 +76,14 @@ ENV_VARS=(
   SRIOV_PF1_END
   KATA_SRIOV_POOL
   HOSTED_CLUSTER_VIP_SPEC
+  SRIOV_VF_RDMA
+  SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO
+  SIMULATED_DPU_OVS_CNI_CONFIG
+  SIMULATED_DPU_OVN_DPU_MANIFESTS
+  SIMULATED_DPU_HOST_SCRIPT_B64
+  SIMULATED_DPU_UDEV_RULES_B64
+  SIMULATED_DPU_DPUSIMAAS_ENV_B64
+  DPUSIMAAS_FABRIC_URL
 )
 
 log() {
@@ -121,6 +129,8 @@ MANAGED_VARS=(
   HELM_TIMEOUT WAIT_SHORT WAIT_MEDIUM WAIT_CONDITIONS WAIT_HOSTED
   WORKER_JOIN_TIMEOUT DPU_READY_TIMEOUT APPLY_RETRIES
   DPF_DEPLOYMENT_MODE ZT_DPU_DISCOVERY_MODE
+  SIMULATED_DPUS_ONLY DPUSIMAAS_URL DPUSIMAAS_CLUSTER
+  SIMULATED_DPU_OVN_CHART_URL SIMULATED_DPU_OVN_CHART_VERSION SIMULATED_DPU_OVS_CNI_IMAGE
 )
 
 load_env() {
@@ -159,11 +169,23 @@ apply_derived() {
     : "${OCP_RELEASE_IMAGE:=quay.io/openshift-release-dev/ocp-release:${HOSTED_OPENSHIFT_VERSION}-multi}"
   fi
   : "${KATA_ENABLED:=false}"
-  export HOST_CLUSTER_API OCP_RELEASE_IMAGE KATA_ENABLED
+  : "${SIMULATED_DPUS_ONLY:=false}"
+  : "${DPUSIMAAS_CLUSTER:=${CLUSTER_NAME:-}}"
+  : "${SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO:=quay.io/otuchfel/hostdriver-sim}"
+  : "${SIMULATED_DPU_OVN_CHART_URL:=oci://quay.io/otuchfel/charts}"
+  : "${SIMULATED_DPU_OVN_CHART_VERSION:=v26.4.1-ocp-release-v4.22-simdpu}"
+  : "${SIMULATED_DPU_OVS_CNI_IMAGE:=quay.io/otuchfel/sim-dpu:ovs-cni-simsf-veth2-arm64}"
+  export HOST_CLUSTER_API OCP_RELEASE_IMAGE KATA_ENABLED \
+    SIMULATED_DPUS_ONLY DPUSIMAAS_CLUSTER SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO \
+    SIMULATED_DPU_OVN_CHART_URL SIMULATED_DPU_OVN_CHART_VERSION SIMULATED_DPU_OVS_CNI_IMAGE
 
   case "$KATA_ENABLED" in
     true | false) ;;
     *) die "KATA_ENABLED must be 'true' or 'false' (got '${KATA_ENABLED}')" ;;
+  esac
+  case "$SIMULATED_DPUS_ONLY" in
+    true | false) ;;
+    *) die "SIMULATED_DPUS_ONLY must be 'true' or 'false' (got '${SIMULATED_DPUS_ONLY}')" ;;
   esac
 
   # The DPFHCPProvisioner gets spec.virtualIP only when a VIP is set; without
@@ -174,6 +196,7 @@ apply_derived() {
     HOSTED_CLUSTER_VIP_SPEC="virtualIP: ${HOSTED_CLUSTER_VIP}"
   fi
   export HOSTED_CLUSTER_VIP_SPEC
+  compute_simulated_dpu_values
 
   require_vars \
     TARGETCLUSTER_API_SERVER_PORT CLUSTERS_NAMESPACE \
@@ -283,6 +306,7 @@ require_common() {
   [[ "$WORKER_COUNT" =~ ^[0-9]+$ ]] || die "WORKER_COUNT must be a number"
   require_nodes_mtu
   require_hosted_cluster_vip
+  require_simulated_dpus
 }
 
 # HOSTED_CLUSTER_VIP may be left empty only for a SingleReplica hosted control
@@ -389,6 +413,103 @@ require_workers() {
 require_install_vars() {
   require_common
   require_workers
+}
+
+####################################################################
+# Simulated DPU helpers
+#
+# SIMULATED_DPUS_ONLY=true: every DPU host is a simulated host-trusted
+# DPU host leased from dpusimaas (DPUSIMAAS_URL). The hosts get a simulated
+# BlueField-3 (MachineConfig), DPF's DMS pods the simulated hostdriver, OVN-
+# Kubernetes on the DPUs --simulate-dpu (OVN chart with
+# dpuManifests.simulateDPU), and the DPUs' simulated SFs a patched ovs-cni.
+# Nodes where the leaf router is on-link route VTEP_CIDR through it. See
+# README.md "Simulated DPUs".
+####################################################################
+
+is_simulated_dpus() {
+  [[ "${SIMULATED_DPUS_ONLY:-false}" == "true" ]]
+}
+
+require_simulated_dpus() {
+  is_simulated_dpus || return 0
+  require_vars DPUSIMAAS_URL DPUSIMAAS_CLUSTER SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO \
+    SIMULATED_DPU_OVN_CHART_URL SIMULATED_DPU_OVN_CHART_VERSION SIMULATED_DPU_OVS_CNI_IMAGE
+  if is_zero_trust; then
+    die "SIMULATED_DPUS_ONLY=true supports DPF_DEPLOYMENT_MODE=host-trusted only"
+  fi
+  # The DPUs' traffic leaves through the simulator's leaf router onto a 1500 MTU LAN.
+  [[ "${NODES_MTU:-}" == "1500" ]] || die "SIMULATED_DPUS_ONLY=true requires NODES_MTU=1500 (got '${NODES_MTU:-}')"
+}
+
+# Exports the template values that differ for simulated DPUs. With
+# SIMULATED_DPUS_ONLY=false they render the manifests exactly as before.
+compute_simulated_dpu_values() {
+  local dir="${MANIFESTS_DIR}/simulated-dpus"
+  SRIOV_VF_RDMA=true
+  SIMULATED_DPU_OVS_CNI_CONFIG=""
+  SIMULATED_DPU_OVN_DPU_MANIFESTS=""
+  if is_simulated_dpus; then
+    # Simulated BlueField VFs (igb) have no RDMA.
+    SRIOV_VF_RDMA=false
+    # Simulated SF device IDs need ovs-cni's simulated-SF support.
+    SIMULATED_DPU_OVS_CNI_CONFIG="ovsCNI:
+    cni:
+      image: ${SIMULATED_DPU_OVS_CNI_IMAGE}"
+    # The simulated DPUs' OVN chart: --simulate-dpu, and the host PF MAC from the node name.
+    SIMULATED_DPU_OVN_DPU_MANIFESTS="simulateDPU: true"
+  fi
+  : "${DPUSIMAAS_URL:=}"
+  DPUSIMAAS_FABRIC_URL="${DPUSIMAAS_URL%/}/v1/fabric?cluster=${DPUSIMAAS_CLUSTER:-}"
+  SIMULATED_DPU_HOST_SCRIPT_B64="$(base64 <"${dir}/dpusim-bf3-host.sh" | tr -d '\n')"
+  SIMULATED_DPU_UDEV_RULES_B64="$(base64 <"${dir}/99-dpusim.rules" | tr -d '\n')"
+  SIMULATED_DPU_DPUSIMAAS_ENV_B64="$(printf 'DPUSIMAAS_URL=%s\n' "${DPUSIMAAS_URL%/}" | base64 | tr -d '\n')"
+  export SRIOV_VF_RDMA SIMULATED_DPU_OVS_CNI_CONFIG SIMULATED_DPU_OVN_DPU_MANIFESTS \
+    DPUSIMAAS_FABRIC_URL SIMULATED_DPU_HOST_SCRIPT_B64 SIMULATED_DPU_UDEV_RULES_B64 \
+    SIMULATED_DPU_DPUSIMAAS_ENV_B64
+}
+
+# Applies the simulated DPU hosts' MachineConfig (worker-dpu pool), the
+# hostdriver mirror, and the fabric-routes DaemonSet, then waits until the
+# worker-dpu pool serves the MachineConfig, so hosts that join afterwards boot
+# with it instead of rebooting for it. No-op unless SIMULATED_DPUS_ONLY=true.
+apply_simulated_dpu_hosts() {
+  local mc=99-worker-dpu-simulated-dpu start sources
+  is_simulated_dpus || return 0
+  require_simulated_dpus
+  oc get mcp worker-dpu >/dev/null 2>&1 \
+    || die "MachineConfigPool worker-dpu not found. Run 'make platform' first (dpu-worker-config creates it)."
+  log "SIMULATED_DPUS_ONLY=true: applying the simulated BlueField host MachineConfig, hostdriver mirror, and fabric routes"
+  apply_manifest "$(manifest simulated-dpus/machineconfig.yaml)"
+  apply_manifest "$(manifest simulated-dpus/hostdriver-mirror.yaml)"
+  apply_manifest "$(manifest simulated-dpus/fabric-routes.yaml)"
+  log "Waiting up to ${WAIT_MEDIUM}s for MachineConfigPool worker-dpu to render ${mc}"
+  start=$SECONDS
+  while true; do
+    sources="$(oc get mcp worker-dpu -o jsonpath='{.spec.configuration.source[*].name}' 2>/dev/null || true)"
+    [[ " ${sources} " == *" ${mc} "* ]] && break
+    if ((SECONDS - start >= WAIT_MEDIUM)); then
+      die "MachineConfigPool worker-dpu did not render ${mc} within ${WAIT_MEDIUM}s"
+    fi
+    sleep 10
+  done
+  log "Simulated DPU host configuration applied"
+}
+
+# Points the HCP provisioner's OVN DPUServiceTemplate at the simulated DPUs'
+# OVN chart (dpuManifests.simulateDPU) through its dpuservicetemplate-overrides
+# ConfigMap, keyed by the DPF major.minor. No-op unless SIMULATED_DPUS_ONLY=true.
+apply_simulated_dpu_template_overrides() {
+  local major_minor overrides
+  is_simulated_dpus || return 0
+  major_minor="${DPF_VERSION#v}"
+  major_minor="$(cut -d. -f1-2 <<<"$major_minor")"
+  overrides="{\"${major_minor}\":{\"ovn\":{\"chartRepoURL\":\"${SIMULATED_DPU_OVN_CHART_URL}\",\"chartVersion\":\"${SIMULATED_DPU_OVN_CHART_VERSION}\"}}}"
+  log "SIMULATED_DPUS_ONLY=true: OVN DPUServiceTemplate chart ${SIMULATED_DPU_OVN_CHART_URL} ${SIMULATED_DPU_OVN_CHART_VERSION} (DPF ${major_minor})"
+  oc create configmap dpuservicetemplate-overrides \
+    -n dpf-hcp-provisioner-system \
+    --from-literal=overrides.json="$overrides" \
+    --dry-run=client -o yaml | oc apply -f -
 }
 
 ####################################################################
@@ -592,7 +713,7 @@ compute_sriov_vf_ranges() {
 
 is_template() {
   case "$(basename "$1")" in
-    gitops-operator.yaml | nfd-instance.yaml | dpfoperatorconfig.yaml | dpuflavor-9000.yaml | dpuflavor-1500.yaml | bfb.yaml | ovn-k.yaml | dpuservice-nad.yaml | dpuservice-ipam.yaml | dpucluster.yaml | dpfhcpprovisioner.yaml | bmc-secret.yaml | baremetalhost.yaml | bmc-shared-password.yaml | bfb-registry-nodeport.yaml | dpudiscovery.yaml | dpudevice.yaml | dpunode.yaml | dpuflavor.yaml | dpuservicetemplate.yaml | hbn-configuration.yaml | nodesriovdevicepluginconfig.yaml | 03-iommu.yaml | 03-rhcos-layer.yaml | 04-kata-coldplug.yaml | 05-runtimeclass.yaml | 06-test-deployment.yaml)
+    gitops-operator.yaml | nfd-instance.yaml | dpfoperatorconfig.yaml | dpuflavor-9000.yaml | dpuflavor-1500.yaml | bfb.yaml | ovn-k.yaml | dpuservice-nad.yaml | dpuservice-ipam.yaml | dpucluster.yaml | dpfhcpprovisioner.yaml | bmc-secret.yaml | baremetalhost.yaml | bmc-shared-password.yaml | bfb-registry-nodeport.yaml | dpudiscovery.yaml | dpudevice.yaml | dpunode.yaml | dpuflavor.yaml | dpuservicetemplate.yaml | hbn-configuration.yaml | nodesriovdevicepluginconfig.yaml | 03-iommu.yaml | 03-rhcos-layer.yaml | 04-kata-coldplug.yaml | 05-runtimeclass.yaml | 06-test-deployment.yaml | machineconfig.yaml | hostdriver-mirror.yaml | fabric-routes.yaml)
       return 0
       ;;
     *)

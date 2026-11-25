@@ -68,6 +68,7 @@ require_vars \
   HOST_CLUSTER_API TARGETCLUSTER_API_SERVER_PORT \
   OVN_MTU OVN_POD_NETWORK OVN_SERVICE_NETWORK \
   VTEP_CIDR DPU_HOST_CIDR NODES_MTU
+require_simulated_dpus
 
 if [[ "${KATA_ENABLED:-false}" == "true" ]]; then
   require_kata_vars

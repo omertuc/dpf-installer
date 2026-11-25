@@ -14,7 +14,7 @@ spec:
     - name: bf3_vfs # Allocates the regular workload VF range on PF0 and VF 0-45 on PF1, with RDMA enabled
       type: vf
       options:
-        isRdma: true
+        isRdma: ${SRIOV_VF_RDMA}
       ranges:
         - pfIndex: 0 # first physical function of the BlueField-3 DPU
           start: ${SRIOV_PF0_REGULAR_START}
