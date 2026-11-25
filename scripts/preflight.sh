@@ -13,8 +13,14 @@ oc get nodes
 
 oc get crd nodefeaturediscoveries.nfd.openshift.io >/dev/null \
   || die "NodeFeatureDiscovery CRD not found. The NFD operator must already be installed on the management cluster."
-oc get ns openshift-machine-api >/dev/null \
-  || die "Namespace openshift-machine-api not found. This install expects a bare-metal management cluster."
+if uses_virtual_media; then
+  # No Metal3: workers are installed from an in-cluster ISO through their BMCs.
+  log "WORKER_PROVISIONING=virtual-media: not requiring a bare-metal (Metal3) management cluster"
+  require_cmds python3
+else
+  oc get ns openshift-machine-api >/dev/null \
+    || die "Namespace openshift-machine-api not found. This install expects a bare-metal management cluster."
+fi
 check_hypershift
 require_version_skew
 # Best-effort hardware check: on re-runs where the worker node already joined
@@ -29,6 +35,9 @@ validate_dpu_hardware
 # Simulated DPU hosts have no physical BlueField to inventory.
 if is_simulated_dpus; then
   log "SIMULATED_DPUS_ONLY=true: skipping the BMC DPU hardware check"
+elif uses_virtual_media; then
+  # The BMCs are driven from inside the cluster; this machine may not reach them.
+  log "WORKER_PROVISIONING=virtual-media: skipping the BMC DPU hardware check (the workers phase checks DPF discovery)"
 elif ! is_zero_trust && (( ${WORKER_COUNT:-0} > 0 )); then
   _wi=1
   while (( _wi <= WORKER_COUNT )); do

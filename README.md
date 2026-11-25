@@ -16,7 +16,7 @@ On the machine that runs the installer:
 
 On the management cluster:
 
-- A bare-metal OpenShift cluster, with the `openshift-machine-api` namespace
+- A bare-metal OpenShift cluster, with the `openshift-machine-api` namespace (any platform with `WORKER_PROVISIONING=virtual-media`; see below)
 - A storage class for hosted etcd (the example uses `lvms-vg1`)
 - Hosted control planes available through the multicluster engine (a `MultiClusterEngine` resource of any name), with the Hypershift component enabled
 - The Node Feature Discovery operator already installed
@@ -50,7 +50,7 @@ Set at least:
 | `HOSTED_CLUSTER_VIP` | API virtual IP for the hosted cluster; may be empty with `HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica` |
 | `BMC_IP`, `BMC_USER`, `BMC_PASSWORD`, `BOOT_MAC`, `ROOT_DEVICE` | First DPU worker |
 
-Set `WORKER_COUNT=0` to skip BareMetalHost provisioning. For more than one worker, set `WORKER_COUNT` and add `WORKER_2_*`, `WORKER_3_*`, and so on, using the same field names as the first worker.
+Set `WORKER_COUNT=0` to skip worker provisioning. For more than one worker, set `WORKER_COUNT` and add `WORKER_2_*`, `WORKER_3_*`, and so on, using the same field names as the first worker.
 
 With `HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica` you may leave `HOSTED_CLUSTER_VIP` empty. The HCP provisioner then exposes the hosted API through a NodePort on a management cluster node instead of a MetalLB LoadBalancer, the rendered `DPFHCPProvisioner` has no `virtualIP`, and `make platform`/`make cluster-prep` skip the MetalLB operator and instance. Use this on clusters without an L2 network MetalLB can announce on (for example, a cloud cluster). `HighlyAvailable` always needs the VIP.
 
@@ -112,7 +112,7 @@ Each phase can be run on its own, and each one is safe to re-run:
 | `make dpu-services` | Applies the BFB, flavor, `DPUDeployment`, and HBN, OVN-Kubernetes, and DOCA Telemetry configuration (`host-trusted`), or the BFB, Zero Trust flavor, `DPUDeployment`, and HBN-only dual-VRF chain (`zero-trust`) |
 | `make hosted` | Installs the HCP provisioner, creates secrets and the `DPUCluster`, and waits until the provisioner is Ready |
 | `make injector` | Installs the OVN-Kubernetes VF resource injector (`host-trusted` only; refuses in `zero-trust`) |
-| `make workers` | Creates BareMetalHosts, approves CSRs, applies the hosted SCC, and waits until the worker is Ready (`host-trusted` only; refuses in `zero-trust`) |
+| `make workers` | Creates BareMetalHosts (or, with `WORKER_PROVISIONING=virtual-media`, installs the workers from an in-cluster ISO through their BMCs), approves CSRs, applies the hosted SCC, and waits until the worker is Ready (`host-trusted` only; refuses in `zero-trust`) |
 | `make observability` | Enables user-workload monitoring and a DOCA Telemetry dashboard |
 
 ## Zero Trust mode
@@ -229,6 +229,44 @@ runs the same automation by itself at any time, independent of
 `ZT_AUTO_POWER_CYCLE`, if you want to trigger it on demand instead of
 re-running `make install`.
 
+## Worker provisioning without Metal3
+
+`WORKER_PROVISIONING` selects how `make workers` installs host-trusted workers:
+
+- `baremetalhost` (default): a Metal3 `BareMetalHost` per worker. This needs a
+  `platform: baremetal` management cluster.
+- `virtual-media`: no Metal3, for any platform (for example `platform:
+  external`), and the machine running the installer never contacts the BMCs.
+  Everything that talks to a BMC runs in the management cluster, so only the
+  cluster nodes need to reach the BMCs, and the BMCs the nodes.
+
+With `virtual-media`, `make workers`:
+
+1. Reads the x86_64 RHCOS live ISO URL from the `coreos-bootimages`
+   ConfigMap and the `worker-dpu` pointer Ignition from the
+   `worker-dpu-user-data-managed` Secret (falling back to
+   `worker-user-data-managed`, pointed at the `worker-dpu` pool).
+2. Builds the install ISO in the namespace `dpf-worker-provisioning`
+   (`coreos-installer iso customize --dest-device <ROOT_DEVICE>
+   --dest-ignition ...`; one ISO per distinct root device) and serves it over
+   HTTP on a NodePort, on the InternalIP of a Ready node that is not a DPU
+   worker.
+3. Starts a Job per worker (`vmedia-<WORKER_NAME>`) that drives the worker's
+   BMC over Redfish: inserts the ISO as virtual media, boots it once, waits
+   for the installer to power the host off (the ISO powers off instead of
+   rebooting, so the host never installs twice), ejects the media, and boots
+   the disk. The BMC credentials reach the Job through a Secret and are never
+   printed. BMC certificates are not verified.
+4. Approves CSRs and waits for the node named `WORKER_NAME` (or
+   `WORKER_n_NAME`) to be Ready, as with `BareMetalHost`s. The node name is
+   the host's hostname, so set these to the names the hosts get (for example
+   from DHCP).
+
+Re-running `make workers` does not reinstall a worker whose node exists or
+whose Job is running or succeeded; it replaces a failed Job. `BOOT_MAC` is
+not used. Preflight skips the Metal3 (`openshift-machine-api`) requirement and
+the BMC hardware check. The machine running the installer needs `python3`.
+
 ## Simulated DPUs
 
 With `SIMULATED_DPUS_ONLY=true` every DPU host is a simulated host-trusted DPU
@@ -273,6 +311,8 @@ DPF discovery in the workers phase.
 - `manifests/` holds the manifests. Files that contain `${VAR}` are rendered with `envsubst` at apply time.
   `manifests/dpf/zero-trust/` and `manifests/dpu-services/zero-trust/` hold the Zero Trust-only
   manifests; everything else under `manifests/dpf/` and `manifests/dpu-services/` is host-trusted.
+  `manifests/workers/virtual-media/` (`WORKER_PROVISIONING=virtual-media`) and `manifests/simulated-dpus/`
+  (`SIMULATED_DPUS_ONLY=true`) also hold the scripts those manifests carry.
 - `scripts/` holds one script per phase. Shared helpers, including the Zero Trust helpers, are in `scripts/lib.sh`.
 - `generated/` is gitignored. Rendered manifests and other local output go there.
 

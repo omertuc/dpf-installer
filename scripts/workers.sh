@@ -9,6 +9,7 @@ require_cluster
 if is_zero_trust; then
   die "DPF_DEPLOYMENT_MODE=zero-trust provisions DPUs directly over Redfish during 'make dpf'; 'make workers' (BareMetalHost) is a host-trusted-only operation."
 fi
+require_worker_provisioning
 
 if [[ "$WORKER_COUNT" == "0" ]]; then
   log "WORKER_COUNT=0, skipping worker provisioning"
@@ -18,29 +19,47 @@ require_workers
 # Before the workers join, so they don't reboot for it.
 apply_simulated_dpu_hosts
 
-apply_manifest "$(manifest workers/provisioning.yaml)"
+if ! uses_virtual_media; then
+  apply_manifest "$(manifest workers/provisioning.yaml)"
+fi
 
 log "Waiting for secret worker-dpu-user-data-managed"
+user_data_secret=worker-dpu-user-data-managed
 secret_deadline=$((SECONDS + WAIT_MEDIUM))
 while true; do
   if oc get secret worker-dpu-user-data-managed -n openshift-machine-api >/dev/null 2>&1; then
     break
   fi
   if ((SECONDS >= secret_deadline)); then
+    if uses_virtual_media && oc get secret worker-user-data-managed -n openshift-machine-api >/dev/null 2>&1; then
+      log "WARNING: secret worker-dpu-user-data-managed did not appear; using worker-user-data-managed, pointed at the worker-dpu pool"
+      user_data_secret=worker-user-data-managed
+      break
+    fi
     die "Timed out waiting for secret worker-dpu-user-data-managed in openshift-machine-api. The HCP provisioner creates it."
   fi
   sleep 10
 done
 
+if uses_virtual_media; then
+  # No Metal3: the cluster builds and serves the install ISO, and a Job per
+  # worker drives its BMC, which the installer machine may not reach.
+  prepare_worker_iso "$user_data_secret"
+fi
+
 worker_index=1
 while ((worker_index <= WORKER_COUNT)); do
   use_worker "$worker_index"
-  log "Provisioning BareMetalHost ${WORKER_NAME}"
-  if ! ping -c 1 -W 3 "$BMC_IP" >/dev/null 2>&1; then
-    log "BMC ${BMC_IP} did not answer ping; continuing with Redfish virtual media"
+  if uses_virtual_media; then
+    start_virtual_media_worker
+  else
+    log "Provisioning BareMetalHost ${WORKER_NAME}"
+    if ! ping -c 1 -W 3 "$BMC_IP" >/dev/null 2>&1; then
+      log "BMC ${BMC_IP} did not answer ping; continuing with Redfish virtual media"
+    fi
+    apply_manifest "$(manifest workers/bmc-secret.yaml)"
+    apply_manifest "$(manifest workers/baremetalhost.yaml)"
   fi
-  apply_manifest "$(manifest workers/bmc-secret.yaml)"
-  apply_manifest "$(manifest workers/baremetalhost.yaml)"
   worker_index=$((worker_index + 1))
 done
 
@@ -84,17 +103,34 @@ while ((worker_index <= WORKER_COUNT)); do
     # Fail fast when the discovered hardware is outside the supported
     # envelope: more than one DPU per node, or a non-dual-port DPU.
     validate_dpu_hardware
-    state="$(oc get bmh "$WORKER_NAME" -n openshift-machine-api -o jsonpath='{.status.provisioning.state}' 2>/dev/null || true)"
-    hostname="$(oc get bmh "$WORKER_NAME" -n openshift-machine-api -o jsonpath='{.status.hardware.hostname}' 2>/dev/null || true)"
-    if [[ "$state" != "$last_state" || "$hostname" != "$last_hostname" ]]; then
-      log "BareMetalHost ${WORKER_NAME}: state=${state:-unknown} hostname=${hostname:-unknown}"
-      last_state="$state"
-      last_hostname="$hostname"
-    fi
-    if [[ "$deadline_extended" == "0" ]] && [[ "$state" == "provisioned" ]]; then
-      deadline_extended=1
-      join_deadline=$((SECONDS + DPU_READY_TIMEOUT))
-      log "BareMetalHost ${WORKER_NAME} is provisioned. Waiting up to ${DPU_READY_TIMEOUT}s for the worker node and its DPUs to become Ready."
+    if uses_virtual_media; then
+      state="$(virtual_media_job_state)"
+      if [[ "$state" != "$last_state" ]]; then
+        log "Job vmedia-${WORKER_NAME}: ${state}"
+        last_state="$state"
+      fi
+      if [[ "$state" == "failed" ]] && ! find_worker_node "$WORKER_NAME" >/dev/null 2>&1; then
+        oc logs "job/vmedia-${WORKER_NAME}" -n "$VIRTUAL_MEDIA_NAMESPACE" --tail=30 || true
+        die "Installing ${WORKER_NAME} through its BMC failed (Job vmedia-${WORKER_NAME} in ${VIRTUAL_MEDIA_NAMESPACE}). Re-run 'make workers' to retry."
+      fi
+      if [[ "$deadline_extended" == "0" ]] && [[ "$state" == "succeeded" ]]; then
+        deadline_extended=1
+        join_deadline=$((SECONDS + DPU_READY_TIMEOUT))
+        log "${WORKER_NAME} is installed and booting from disk. Waiting up to ${DPU_READY_TIMEOUT}s for node ${WORKER_NAME} and its DPUs to become Ready."
+      fi
+    else
+      state="$(oc get bmh "$WORKER_NAME" -n openshift-machine-api -o jsonpath='{.status.provisioning.state}' 2>/dev/null || true)"
+      hostname="$(oc get bmh "$WORKER_NAME" -n openshift-machine-api -o jsonpath='{.status.hardware.hostname}' 2>/dev/null || true)"
+      if [[ "$state" != "$last_state" || "$hostname" != "$last_hostname" ]]; then
+        log "BareMetalHost ${WORKER_NAME}: state=${state:-unknown} hostname=${hostname:-unknown}"
+        last_state="$state"
+        last_hostname="$hostname"
+      fi
+      if [[ "$deadline_extended" == "0" ]] && [[ "$state" == "provisioned" ]]; then
+        deadline_extended=1
+        join_deadline=$((SECONDS + DPU_READY_TIMEOUT))
+        log "BareMetalHost ${WORKER_NAME} is provisioned. Waiting up to ${DPU_READY_TIMEOUT}s for the worker node and its DPUs to become Ready."
+      fi
     fi
     if worker_node_ready "$WORKER_NAME"; then
       if [[ "$node_ready_logged" == "0" ]]; then
@@ -112,7 +148,9 @@ while ((worker_index <= WORKER_COUNT)); do
         log "Node is Ready; waiting for its DPUs to become Ready as well"
       fi
     fi
-    if new_node="$(new_ready_node "${baseline} ${claimed}")"; then
+    # Without a BareMetalHost there is nothing to tie an unknown node to a
+    # worker, so virtual media only accepts the node named WORKER_NAME.
+    if ! uses_virtual_media && new_node="$(new_ready_node "${baseline} ${claimed}")"; then
       if [[ "$node_ready_logged" == "0" ]]; then
         node_ready_logged=1
         log "Node ${new_node} is Ready"
@@ -127,7 +165,11 @@ while ((worker_index <= WORKER_COUNT)); do
       fi
     fi
     if ((SECONDS >= join_deadline)); then
-      oc get bmh "$WORKER_NAME" -n openshift-machine-api || true
+      if uses_virtual_media; then
+        oc get job "vmedia-${WORKER_NAME}" -n "$VIRTUAL_MEDIA_NAMESPACE" || true
+      else
+        oc get bmh "$WORKER_NAME" -n openshift-machine-api || true
+      fi
       oc get nodes || true
       oc get csr -o go-template='{{range .items}}{{if not .status}}{{.metadata.name}} {{.spec.signerName}} {{.spec.username}}{{"\n"}}{{end}}{{end}}' || true
       if [[ "$deadline_extended" == "1" ]]; then

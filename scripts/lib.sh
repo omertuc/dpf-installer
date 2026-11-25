@@ -84,6 +84,11 @@ ENV_VARS=(
   SIMULATED_DPU_UDEV_RULES_B64
   SIMULATED_DPU_DPUSIMAAS_ENV_B64
   DPUSIMAAS_FABRIC_URL
+  WORKER_LIVE_ISO_URL
+  WORKER_ISO_ROOT_DEVICES
+  WORKER_ISO_CONFIG_HASH
+  WORKER_ISO_URL
+  WORKER_INSTALL_TIMEOUT
 )
 
 log() {
@@ -129,6 +134,7 @@ MANAGED_VARS=(
   HELM_TIMEOUT WAIT_SHORT WAIT_MEDIUM WAIT_CONDITIONS WAIT_HOSTED
   WORKER_JOIN_TIMEOUT DPU_READY_TIMEOUT APPLY_RETRIES
   DPF_DEPLOYMENT_MODE ZT_DPU_DISCOVERY_MODE
+  WORKER_PROVISIONING
   SIMULATED_DPUS_ONLY DPUSIMAAS_URL DPUSIMAAS_CLUSTER
   SIMULATED_DPU_OVN_CHART_URL SIMULATED_DPU_OVN_CHART_VERSION SIMULATED_DPU_OVS_CNI_IMAGE
 )
@@ -169,19 +175,25 @@ apply_derived() {
     : "${OCP_RELEASE_IMAGE:=quay.io/openshift-release-dev/ocp-release:${HOSTED_OPENSHIFT_VERSION}-multi}"
   fi
   : "${KATA_ENABLED:=false}"
+  : "${WORKER_PROVISIONING:=baremetalhost}"
+  : "${WORKER_INSTALL_TIMEOUT:=${WORKER_JOIN_TIMEOUT:-7200}}"
   : "${SIMULATED_DPUS_ONLY:=false}"
   : "${DPUSIMAAS_CLUSTER:=${CLUSTER_NAME:-}}"
   : "${SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO:=quay.io/otuchfel/hostdriver-sim}"
   : "${SIMULATED_DPU_OVN_CHART_URL:=oci://quay.io/otuchfel/charts}"
   : "${SIMULATED_DPU_OVN_CHART_VERSION:=v26.4.1-ocp-release-v4.22-simdpu}"
   : "${SIMULATED_DPU_OVS_CNI_IMAGE:=quay.io/otuchfel/sim-dpu:ovs-cni-simsf-veth2-arm64}"
-  export HOST_CLUSTER_API OCP_RELEASE_IMAGE KATA_ENABLED \
+  export HOST_CLUSTER_API OCP_RELEASE_IMAGE KATA_ENABLED WORKER_PROVISIONING WORKER_INSTALL_TIMEOUT \
     SIMULATED_DPUS_ONLY DPUSIMAAS_CLUSTER SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO \
     SIMULATED_DPU_OVN_CHART_URL SIMULATED_DPU_OVN_CHART_VERSION SIMULATED_DPU_OVS_CNI_IMAGE
 
   case "$KATA_ENABLED" in
     true | false) ;;
     *) die "KATA_ENABLED must be 'true' or 'false' (got '${KATA_ENABLED}')" ;;
+  esac
+  case "$WORKER_PROVISIONING" in
+    baremetalhost | virtual-media) ;;
+    *) die "WORKER_PROVISIONING must be 'baremetalhost' or 'virtual-media' (got '${WORKER_PROVISIONING}')" ;;
   esac
   case "$SIMULATED_DPUS_ONLY" in
     true | false) ;;
@@ -306,6 +318,7 @@ require_common() {
   [[ "$WORKER_COUNT" =~ ^[0-9]+$ ]] || die "WORKER_COUNT must be a number"
   require_nodes_mtu
   require_hosted_cluster_vip
+  require_worker_provisioning
   require_simulated_dpus
 }
 
@@ -401,9 +414,15 @@ require_workers() {
   if [[ "$WORKER_COUNT" == "0" ]]; then
     return 0
   fi
-  require_vars WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD BOOT_MAC ROOT_DEVICE
+  if uses_virtual_media; then
+    # Virtual media boots the host's own ISO; it has no use for the boot MAC.
+    require_vars WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD ROOT_DEVICE
+  else
+    require_vars WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD BOOT_MAC ROOT_DEVICE
+  fi
   for ((i = 2; i <= WORKER_COUNT; i++)); do
     for field in NAME BMC_IP BMC_USER BMC_PASSWORD BOOT_MAC ROOT_DEVICE; do
+      [[ "$field" == "BOOT_MAC" ]] && uses_virtual_media && continue
       name="WORKER_${i}_${field}"
       [[ -n "${!name:-}" ]] || die "Missing ${name} in .env (WORKER_COUNT=${WORKER_COUNT})"
     done
@@ -413,6 +432,167 @@ require_workers() {
 require_install_vars() {
   require_common
   require_workers
+}
+
+####################################################################
+# Virtual-media worker provisioning helpers
+#
+# WORKER_PROVISIONING=virtual-media installs host-trusted DPU workers
+# without Metal3 and without the installer machine reaching the BMCs: the
+# cluster builds the worker install ISO (coreos-installer iso customize on
+# the cluster's RHCOS live ISO, with the worker-dpu pointer Ignition) and
+# serves it on a NodePort, and a Job per worker drives the worker's BMC over
+# Redfish (manifests/workers/virtual-media/). See README.md "Worker
+# provisioning without Metal3".
+####################################################################
+
+VIRTUAL_MEDIA_NAMESPACE=dpf-worker-provisioning
+
+uses_virtual_media() {
+  [[ "${WORKER_PROVISIONING:-baremetalhost}" == "virtual-media" ]]
+}
+
+require_worker_provisioning() {
+  uses_virtual_media || return 0
+  if is_zero_trust; then
+    die "WORKER_PROVISIONING=virtual-media supports DPF_DEPLOYMENT_MODE=host-trusted only"
+  fi
+}
+
+# Prints the root devices of all configured workers, once each.
+worker_root_devices() {
+  local i name devices=" "
+  for ((i = 1; i <= WORKER_COUNT; i++)); do
+    if ((i == 1)); then
+      name=FIRST_ROOT_DEVICE
+      [[ -n "${FIRST_WORKER_SAVED:-}" ]] || name=ROOT_DEVICE
+    else
+      name="WORKER_${i}_ROOT_DEVICE"
+    fi
+    [[ "$devices" == *" ${!name} "* ]] || devices+="${!name} "
+  done
+  trim "$devices"
+}
+
+# Prints the configured worker names, space separated.
+worker_names() {
+  local i name names="${FIRST_WORKER_NAME-${WORKER_NAME}}"
+  for ((i = 2; i <= WORKER_COUNT; i++)); do
+    name="WORKER_${i}_NAME"
+    names+=" ${!name}"
+  done
+  printf '%s' "$names"
+}
+
+# The ISO a worker boots: one per root device, named like iso-server.yaml
+# names them (/dev/vda -> worker-dev-vda.iso).
+worker_iso_name() {
+  printf 'worker%s.iso' "${1//\//-}"
+}
+
+# Builds and serves the worker install ISO in the cluster, then sets
+# WORKER_ISO_BASE_URL to where the BMCs fetch it: the NodePort on the
+# InternalIP of a Ready node that is not a DPU worker. $1 is the
+# openshift-machine-api secret holding the pointer Ignition.
+prepare_worker_iso() {
+  local user_data_secret="$1"
+  local dir user_data live_url node_port node_ip
+  require_cmds python3
+  dir="$(manifest workers/virtual-media)"
+
+  user_data="$(oc get secret "$user_data_secret" -n openshift-machine-api -o jsonpath='{.data.userData}')"
+  [[ -n "$user_data" ]] || die "Secret ${user_data_secret} in openshift-machine-api has no userData"
+  if [[ "$user_data_secret" != "worker-dpu-user-data-managed" ]]; then
+    # The worker pool's pointer Ignition, pointed at the worker-dpu pool.
+    user_data="$(printf '%s' "$user_data" | base64 -d | sed 's#/config/worker"#/config/worker-dpu"#' | base64 | tr -d '\n')"
+  fi
+
+  live_url="$(oc get configmap coreos-bootimages -n openshift-machine-config-operator -o jsonpath='{.data.stream}' \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["architectures"]["x86_64"]["artifacts"]["metal"]["formats"]["iso"]["disk"]["location"])')" \
+    || die "Could not read the x86_64 RHCOS live ISO URL from configmap coreos-bootimages in openshift-machine-config-operator"
+  log "RHCOS live ISO: ${live_url}"
+
+  export WORKER_LIVE_ISO_URL="$live_url"
+  WORKER_ISO_ROOT_DEVICES="$(worker_root_devices)"
+  export WORKER_ISO_ROOT_DEVICES
+  WORKER_ISO_CONFIG_HASH="$(
+    {
+      printf '%s\n%s\n%s\n' "$user_data" "$live_url" "$WORKER_ISO_ROOT_DEVICES"
+      cat "${dir}/post-install.sh"
+    } | cksum | cut -d' ' -f1
+  )"
+  export WORKER_ISO_CONFIG_HASH
+
+  apply_manifest "$(manifest workers/virtual-media/namespace.yaml)"
+  log "Creating the worker Ignition secret and the virtual-media scripts in ${VIRTUAL_MEDIA_NAMESPACE}"
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: worker-ignition\n  namespace: %s\ntype: Opaque\ndata:\n  worker.ign: %s\n' \
+    "$VIRTUAL_MEDIA_NAMESPACE" "$user_data" | oc apply -f -
+  oc create configmap worker-virtual-media-scripts -n "$VIRTUAL_MEDIA_NAMESPACE" \
+    --from-file=post-install.sh="${dir}/post-install.sh" \
+    --from-file=redfish-virtual-media.py="${dir}/redfish-virtual-media.py" \
+    --dry-run=client -o yaml | oc apply -f -
+  log "Building the worker install ISO for root device(s): ${WORKER_ISO_ROOT_DEVICES}"
+  apply_manifest "$(manifest workers/virtual-media/iso-server.yaml)"
+  wait_rollout "$VIRTUAL_MEDIA_NAMESPACE" worker-iso "$WAIT_HOSTED"
+
+  node_port="$(oc get service worker-iso -n "$VIRTUAL_MEDIA_NAMESPACE" -o jsonpath='{.spec.ports[0].nodePort}')"
+  [[ "$node_port" =~ ^[0-9]+$ ]] || die "Service worker-iso in ${VIRTUAL_MEDIA_NAMESPACE} has no NodePort"
+  node_ip="$(oc get nodes -l '!node-role.kubernetes.io/worker-dpu' \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{" "}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}' \
+    | awk -v skip=" $(worker_names) " '
+        $2 != "True" || index(skip, " " $1 " ") { next }
+        { for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $i; exit } }')"
+  [[ -n "$node_ip" ]] || die "No Ready non-DPU node with an IPv4 InternalIP to serve the worker ISO from"
+  export WORKER_ISO_BASE_URL="http://${node_ip}:${node_port}"
+  log "Worker install ISO served at ${WORKER_ISO_BASE_URL}/"
+}
+
+# Starts the vmedia-<worker> Job that installs the current worker (use_worker)
+# through its BMC. Skipped when the worker's node already exists or its Job is
+# still running or has succeeded: a new Job would reinstall the host. A failed
+# Job is replaced.
+start_virtual_media_worker() {
+  local job="vmedia-${WORKER_NAME}" state
+  if find_worker_node "$WORKER_NAME" >/dev/null 2>&1; then
+    log "Node ${WORKER_NAME} already exists; not installing it again"
+    return 0
+  fi
+  state="$(virtual_media_job_state)"
+  case "$state" in
+    running | succeeded)
+      log "Job ${job} is already ${state}; leaving it"
+      return 0
+      ;;
+    failed)
+      log "Job ${job} failed before; replacing it"
+      oc delete job "$job" -n "$VIRTUAL_MEDIA_NAMESPACE" --wait=true
+      ;;
+  esac
+  WORKER_ISO_URL="${WORKER_ISO_BASE_URL}/$(worker_iso_name "$ROOT_DEVICE")"
+  export WORKER_ISO_URL
+  log "Installing ${WORKER_NAME} from ${WORKER_ISO_URL} through BMC ${BMC_IP} (Job ${job})"
+  # base64 data, so any character in the credentials is safe; never printed.
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s-bmc\n  namespace: %s\ntype: Opaque\ndata:\n  username: %s\n  password: %s\n' \
+    "$WORKER_NAME" "$VIRTUAL_MEDIA_NAMESPACE" \
+    "$(printf '%s' "$BMC_USER" | base64 | tr -d '\n')" \
+    "$(printf '%s' "$BMC_PASSWORD" | base64 | tr -d '\n')" | oc apply -f -
+  apply_manifest "$(manifest workers/virtual-media/redfish-job.yaml)"
+}
+
+# Prints the current worker's vmedia-<worker> Job state: succeeded, failed,
+# running, or missing.
+virtual_media_job_state() {
+  local counts
+  counts="$(oc get job "vmedia-${WORKER_NAME}" -n "$VIRTUAL_MEDIA_NAMESPACE" \
+    -o jsonpath='{.status.succeeded}/{.status.failed}' 2>/dev/null)" || {
+    echo missing
+    return 0
+  }
+  case "$counts" in
+    [1-9]*/*) echo succeeded ;;
+    */[1-9]*) echo failed ;;
+    *) echo running ;;
+  esac
 }
 
 ####################################################################
@@ -713,7 +893,7 @@ compute_sriov_vf_ranges() {
 
 is_template() {
   case "$(basename "$1")" in
-    gitops-operator.yaml | nfd-instance.yaml | dpfoperatorconfig.yaml | dpuflavor-9000.yaml | dpuflavor-1500.yaml | bfb.yaml | ovn-k.yaml | dpuservice-nad.yaml | dpuservice-ipam.yaml | dpucluster.yaml | dpfhcpprovisioner.yaml | bmc-secret.yaml | baremetalhost.yaml | bmc-shared-password.yaml | bfb-registry-nodeport.yaml | dpudiscovery.yaml | dpudevice.yaml | dpunode.yaml | dpuflavor.yaml | dpuservicetemplate.yaml | hbn-configuration.yaml | nodesriovdevicepluginconfig.yaml | 03-iommu.yaml | 03-rhcos-layer.yaml | 04-kata-coldplug.yaml | 05-runtimeclass.yaml | 06-test-deployment.yaml | machineconfig.yaml | hostdriver-mirror.yaml | fabric-routes.yaml)
+    gitops-operator.yaml | nfd-instance.yaml | dpfoperatorconfig.yaml | dpuflavor-9000.yaml | dpuflavor-1500.yaml | bfb.yaml | ovn-k.yaml | dpuservice-nad.yaml | dpuservice-ipam.yaml | dpucluster.yaml | dpfhcpprovisioner.yaml | bmc-secret.yaml | baremetalhost.yaml | bmc-shared-password.yaml | bfb-registry-nodeport.yaml | dpudiscovery.yaml | dpudevice.yaml | dpunode.yaml | dpuflavor.yaml | dpuservicetemplate.yaml | hbn-configuration.yaml | nodesriovdevicepluginconfig.yaml | 03-iommu.yaml | 03-rhcos-layer.yaml | 04-kata-coldplug.yaml | 05-runtimeclass.yaml | 06-test-deployment.yaml | machineconfig.yaml | hostdriver-mirror.yaml | fabric-routes.yaml | iso-server.yaml | redfish-job.yaml)
       return 0
       ;;
     *)
@@ -879,7 +1059,12 @@ use_worker() {
     BMC_PASSWORD="$FIRST_BMC_PASSWORD"
     BOOT_MAC="$FIRST_BOOT_MAC"
     ROOT_DEVICE="$FIRST_ROOT_DEVICE"
-    require_vars WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD BOOT_MAC ROOT_DEVICE
+    if uses_virtual_media; then
+      require_vars WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD ROOT_DEVICE
+      export BOOT_MAC="${BOOT_MAC:-}"
+    else
+      require_vars WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD BOOT_MAC ROOT_DEVICE
+    fi
     export WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD BOOT_MAC ROOT_DEVICE
     return 0
   fi
@@ -892,7 +1077,7 @@ use_worker() {
   name="WORKER_${i}_BMC_PASSWORD"
   export BMC_PASSWORD="${!name}"
   name="WORKER_${i}_BOOT_MAC"
-  export BOOT_MAC="${!name}"
+  export BOOT_MAC="${!name:-}"
   name="WORKER_${i}_ROOT_DEVICE"
   export ROOT_DEVICE="${!name}"
 }
