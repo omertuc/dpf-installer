@@ -861,7 +861,24 @@ approve_pending_csrs() {
 use_worker() {
   local i="$1"
   local name
+  # Worker 1 uses the unnumbered variables, which this function overwrites
+  # for the other workers; keep the .env values for later calls.
+  if [[ -z "${FIRST_WORKER_SAVED:-}" ]]; then
+    FIRST_WORKER_SAVED=1
+    FIRST_WORKER_NAME="${WORKER_NAME:-}"
+    FIRST_BMC_IP="${BMC_IP:-}"
+    FIRST_BMC_USER="${BMC_USER:-}"
+    FIRST_BMC_PASSWORD="${BMC_PASSWORD:-}"
+    FIRST_BOOT_MAC="${BOOT_MAC:-}"
+    FIRST_ROOT_DEVICE="${ROOT_DEVICE:-}"
+  fi
   if ((i == 1)); then
+    WORKER_NAME="$FIRST_WORKER_NAME"
+    BMC_IP="$FIRST_BMC_IP"
+    BMC_USER="$FIRST_BMC_USER"
+    BMC_PASSWORD="$FIRST_BMC_PASSWORD"
+    BOOT_MAC="$FIRST_BOOT_MAC"
+    ROOT_DEVICE="$FIRST_ROOT_DEVICE"
     require_vars WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD BOOT_MAC ROOT_DEVICE
     export WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD BOOT_MAC ROOT_DEVICE
     return 0
