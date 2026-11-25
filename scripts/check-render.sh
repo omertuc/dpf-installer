@@ -134,6 +134,28 @@ fi
 
 sriov_config="${GENERATED_DIR}/dpu-services/nodesriovdevicepluginconfig.yaml"
 grep -F -q "end: $((NUM_VFS - 1))" "$sriov_config" || die "NodeSRIOVDevicePluginConfig PF0/PF1 end was not rendered"
+
+# Simulated DPU manifests always render; the overrides in the shared
+# host-trusted manifests only appear with SIMULATED_DPUS_ONLY=true.
+dpfconfig="${GENERATED_DIR}/dpf/dpfoperatorconfig.yaml"
+if is_simulated_dpus; then
+  grep -F -q "image: ${SIMULATED_DPU_OVS_CNI_IMAGE}" "$dpfconfig" || die "Simulated DPU ovs-cni image was not rendered"
+  grep -F -q "simulateDPU: true" "$ovn" || die "Simulated DPU OVN simulateDPU was not rendered"
+  grep -F -q "isRdma: false" "$sriov_config" || die "Simulated DPU SR-IOV pool still requests RDMA"
+else
+  if grep -F -q "ovsCNI:" "$dpfconfig" || grep -F -q "simulateDPU" "$ovn"; then
+    die "Simulated DPU overrides rendered with SIMULATED_DPUS_ONLY=false"
+  fi
+  grep -F -q "isRdma: true" "$sriov_config" || die "SR-IOV pool lost RDMA"
+fi
+sim_mc="${GENERATED_DIR}/simulated-dpus/machineconfig.yaml"
+grep -F -q "base64,${SIMULATED_DPU_HOST_SCRIPT_B64}" "$sim_mc" || die "Simulated DPU host script was not rendered"
+[[ -n "$SIMULATED_DPU_HOST_SCRIPT_B64" && -n "$SIMULATED_DPU_UDEV_RULES_B64" ]] || die "Simulated DPU host files are empty"
+grep -F -q "machineconfiguration.openshift.io/role: worker-dpu" "$sim_mc" || die "Simulated DPU MachineConfig is not limited to worker-dpu"
+grep -F -q -- "- ${SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO}" "${GENERATED_DIR}/simulated-dpus/hostdriver-mirror.yaml" \
+  || die "Simulated DPU hostdriver mirror was not rendered"
+grep -F -q "value: \"${DPUSIMAAS_FABRIC_URL}\"" "${GENERATED_DIR}/simulated-dpus/fabric-routes.yaml" \
+  || die "Simulated DPU fabric URL was not rendered"
 if grep -E '\$\{[A-Z][A-Z0-9_]+\}' "$sriov_config" >/dev/null; then
   die "NodeSRIOVDevicePluginConfig has an unsubstituted variable"
 fi

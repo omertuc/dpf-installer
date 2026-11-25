@@ -53,6 +53,9 @@ help:
 		'  status          read-only summary of nodes, DPUs, and the hosted provisioner' \
 		'  install         preflight through the phases for the selected DPF_DEPLOYMENT_MODE' \
 		'' \
+		'SIMULATED_DPUS_ONLY=true in .env: every DPU host is a simulated host-trusted DPU host' \
+		'  from dpusimaas (DPUSIMAAS_URL); requires NODES_MTU=1500. See README.md.' \
+		'' \
 		'Skip phases (e.g. for testing partial flows without all prerequisites):' \
 		'  make install SKIP_PHASES=preflight' \
 		'  make install SKIP_PHASES=preflight,platform'

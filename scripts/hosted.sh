@@ -47,6 +47,8 @@ helm_upgrade dpf-hcp-provisioner-operator \
   --timeout "$HELM_TIMEOUT"
 
 oc get pods -n dpf-hcp-provisioner-system
+require_simulated_dpus
+apply_simulated_dpu_template_overrides
 oc get dpfhcpprovisionerconfigs.provisioning.dpu.hcp.io default -o yaml || true
 
 oc apply -f - <<EOF

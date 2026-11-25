@@ -229,6 +229,35 @@ runs the same automation by itself at any time, independent of
 `ZT_AUTO_POWER_CYCLE`, if you want to trigger it on demand instead of
 re-running `make install`.
 
+## Simulated DPUs
+
+With `SIMULATED_DPUS_ONLY=true` every DPU host is a simulated host-trusted DPU
+host leased from dpusimaas at
+`DPUSIMAAS_URL`, instead of a server with a BlueField-3. Each lease provides the
+values for one worker: the host BMC address (`BMC_IP`), its user and password,
+its boot MAC, and its root device. The host's node name is the hostname
+dpusimaas gives it over DHCP; set `WORKER_NAME` (and `WORKER_2_NAME`, ...) to it.
+
+It requires `DPF_DEPLOYMENT_MODE=host-trusted` and `NODES_MTU=1500` (use
+`OVN_MTU=1400`): the DPUs' traffic leaves through the simulator's leaf router
+onto a 1500 MTU network. It changes the install as follows:
+
+| Phase | Change |
+| --- | --- |
+| `make dpf` | `DPFOperatorConfig` runs ovs-cni from `SIMULATED_DPU_OVS_CNI_IMAGE`, which supports the simulated DPUs' scalable functions |
+| `make dpu-services` | The OVN-Kubernetes DPU service runs with `dpuManifests.simulateDPU: true`; the `bf3_vfs` SR-IOV pool does not request RDMA (the simulated VFs have none) |
+| `make hosted` | The `dpuservicetemplate-overrides` ConfigMap points the provisioner's OVN `DPUServiceTemplate` at `SIMULATED_DPU_OVN_CHART_URL`/`SIMULATED_DPU_OVN_CHART_VERSION` |
+| `make workers` | Before any host joins: a `worker-dpu` MachineConfig that turns the host VM's NIC pair into a simulated BlueField-3 (`manifests/simulated-dpus/`), an `ImageTagMirrorSet` that runs DPF's DMS pods from `SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO`, and the `fabric-routes` DaemonSet |
+
+The `fabric-routes` DaemonSet (namespace `dpusim`) routes `VTEP_CIDR` through
+the dpusimaas leaf router of `DPUSIMAAS_CLUSTER` (default `CLUSTER_NAME`), which
+it looks up every 30 seconds. It only programs the route on nodes where the
+leaf router is on-link, such as the simulated hosts; other nodes (for example
+cloud nodes on another subnet) leave their routes alone, and reaching
+`VTEP_CIDR` from them is up to the network.
+
+Preflight skips the BMC DPU hardware check in this mode.
+
 ## Supported DPU hardware
 
 The DPF documentation supports exactly one dual-port BlueField-3 DPU (B3240,

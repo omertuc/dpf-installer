@@ -17,6 +17,7 @@ spec:
         hostNetworkNamespace: "openshift-host-network"
         mtu: ${OVN_MTU}
         dpuManifests:
+          ${SIMULATED_DPU_OVN_DPU_MANIFESTS}
           kubernetesSecretName: "ovn-dpu"
           vtepCIDR: ${VTEP_CIDR}
           hostCIDR: ${DPU_HOST_CIDR}
