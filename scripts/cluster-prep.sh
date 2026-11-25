@@ -9,7 +9,11 @@ require_vars HOST_CLUSTER_API TARGETCLUSTER_API_SERVER_PORT
 
 apply_manifest "$(manifest cluster-prep/nfd-instance.yaml)"
 apply_manifest "$(manifest cluster-prep/nfd-rule.yaml)"
-apply_manifest "$(manifest cluster-prep/metallb-config.yaml)"
+if uses_metallb; then
+  apply_manifest "$(manifest cluster-prep/metallb-config.yaml)"
+else
+  log "HOSTED_CLUSTER_VIP is empty: skipping the MetalLB instance (the hosted API uses a NodePort)"
+fi
 apply_manifest "$(manifest cluster-prep/argocd-instance.yaml)"
 wait_rollout dpf-operator-system argocd-redis "$WAIT_MEDIUM"
 

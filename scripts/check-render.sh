@@ -56,7 +56,11 @@ grep -F -q "podNetwork: ${OVN_POD_NETWORK}" "$ovn" || die "OVN pod network was n
 provisioner="${GENERATED_DIR}/hosted/dpfhcpprovisioner.yaml"
 grep -F -q "name: ${HOSTED_CLUSTER_NAME}" "$provisioner" || die "Hosted cluster name was not rendered"
 grep -F -q "ocpReleaseImage: ${OCP_RELEASE_IMAGE}" "$provisioner" || die "OCP release image was not rendered"
-grep -F -q "virtualIP: ${HOSTED_CLUSTER_VIP}" "$provisioner" || die "Hosted cluster VIP was not rendered"
+if [[ -n "${HOSTED_CLUSTER_VIP:-}" ]]; then
+  grep -F -q "virtualIP: ${HOSTED_CLUSTER_VIP}" "$provisioner" || die "Hosted cluster VIP was not rendered"
+elif grep -F -q "virtualIP:" "$provisioner"; then
+  die "Hosted cluster VIP is empty but virtualIP was rendered"
+fi
 
 bmc="${GENERATED_DIR}/workers/bmc-secret.yaml"
 grep -F -q "username: ${BMC_USER}" "$bmc" || die "BMC username was not rendered"

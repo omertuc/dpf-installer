@@ -18,4 +18,4 @@ spec:
   sshKeySecretRef:
     name: ${SSH_KEY_SECRET_NAME}
   controlPlaneAvailabilityPolicy: ${HOSTED_CONTROL_PLANE_AVAILABILITY}
-  virtualIP: ${HOSTED_CLUSTER_VIP}
+  ${HOSTED_CLUSTER_VIP_SPEC}

@@ -9,7 +9,8 @@ require_vars \
   DPF_HCP_PROVISIONER_CHART DPF_HCP_PROVISIONER_VERSION \
   HOSTED_CLUSTER_NAME CLUSTERS_NAMESPACE BASE_DOMAIN \
   ETCD_STORAGE_CLASS OCP_RELEASE_IMAGE \
-  PULL_SECRET_NAME SSH_KEY_SECRET_NAME HOSTED_CLUSTER_VIP
+  PULL_SECRET_NAME SSH_KEY_SECRET_NAME
+require_hosted_cluster_vip
 require_cluster
 check_hypershift
 
@@ -63,6 +64,9 @@ apply_secret "$CLUSTERS_NAMESPACE" generic "$SSH_KEY_SECRET_NAME" \
   --from-file=id_rsa.pub="$SSH_KEY"
 
 apply_manifest "$(manifest hosted/dpucluster.yaml)"
+if ! uses_metallb; then
+  log "HOSTED_CLUSTER_VIP is empty: the SingleReplica hosted API is exposed through a NodePort on a management cluster node"
+fi
 apply_manifest "$(manifest hosted/dpfhcpprovisioner.yaml)"
 
 log "Waiting up to ${WAIT_HOSTED}s for DPFHCPProvisioner ${HOSTED_CLUSTER_NAME} to become Ready"

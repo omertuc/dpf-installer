@@ -75,6 +75,7 @@ ENV_VARS=(
   SRIOV_PF0_END
   SRIOV_PF1_END
   KATA_SRIOV_POOL
+  HOSTED_CLUSTER_VIP_SPEC
 )
 
 log() {
@@ -165,6 +166,15 @@ apply_derived() {
     *) die "KATA_ENABLED must be 'true' or 'false' (got '${KATA_ENABLED}')" ;;
   esac
 
+  # The DPFHCPProvisioner gets spec.virtualIP only when a VIP is set; without
+  # one, a SingleReplica hosted API is exposed through a NodePort instead of
+  # MetalLB (see require_hosted_cluster_vip).
+  HOSTED_CLUSTER_VIP_SPEC=""
+  if [[ -n "${HOSTED_CLUSTER_VIP:-}" ]]; then
+    HOSTED_CLUSTER_VIP_SPEC="virtualIP: ${HOSTED_CLUSTER_VIP}"
+  fi
+  export HOSTED_CLUSTER_VIP_SPEC
+
   require_vars \
     TARGETCLUSTER_API_SERVER_PORT CLUSTERS_NAMESPACE \
     PULL_SECRET_NAME SSH_KEY_SECRET_NAME WORKER_COUNT \
@@ -251,7 +261,7 @@ require_common() {
     HOSTED_OPENSHIFT_VERSION OCP_RELEASE_IMAGE \
     VTEP_CIDR NUM_VFS NODES_MTU OVN_MTU \
     DPU_HOST_CIDR FLANNEL_POD_CIDR BFB_URL \
-    HOSTED_CLUSTER_NAME CLUSTERS_NAMESPACE ETCD_STORAGE_CLASS HOSTED_CLUSTER_VIP \
+    HOSTED_CLUSTER_NAME CLUSTERS_NAMESPACE ETCD_STORAGE_CLASS \
     PULL_SECRET_NAME SSH_KEY_SECRET_NAME \
     DPU_WORKER_CONFIG_VERSION MAINTENANCE_OPERATOR_VERSION \
     DPF_HELM_REPO DPF_VERSION OVN_CHART_VERSION DPF_HCP_PROVISIONER_VERSION \
@@ -272,6 +282,21 @@ require_common() {
     || die "SSH_KEY does not look like a public key: ${SSH_KEY}"
   [[ "$WORKER_COUNT" =~ ^[0-9]+$ ]] || die "WORKER_COUNT must be a number"
   require_nodes_mtu
+  require_hosted_cluster_vip
+}
+
+# HOSTED_CLUSTER_VIP may be left empty only for a SingleReplica hosted control
+# plane: the HCP provisioner then exposes the hosted API through a NodePort
+# instead of a MetalLB LoadBalancer, and the installer skips MetalLB.
+require_hosted_cluster_vip() {
+  [[ -n "${HOSTED_CLUSTER_VIP:-}" ]] && return 0
+  [[ "${HOSTED_CONTROL_PLANE_AVAILABILITY:-}" == "SingleReplica" ]] \
+    || die "HOSTED_CLUSTER_VIP is required unless HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica (got '${HOSTED_CONTROL_PLANE_AVAILABILITY:-}')"
+}
+
+# MetalLB only backs the hosted API VIP.
+uses_metallb() {
+  [[ -n "${HOSTED_CLUSTER_VIP:-}" ]]
 }
 
 # Tested OpenShift version-skew combinations. HyperShift supports running a
