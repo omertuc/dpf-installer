@@ -35,8 +35,12 @@ EOF
 apply_manifest "$(manifest platform/cert-manager-operator.yaml)"
 wait_pods_match cert-manager cert-manager "$WAIT_MEDIUM"
 
-apply_manifest "$(manifest platform/metallb-operator.yaml)"
-wait_pods_match openshift-operators metallb-operator "$WAIT_MEDIUM"
+if uses_metallb; then
+  apply_manifest "$(manifest platform/metallb-operator.yaml)"
+  wait_pods_match openshift-operators metallb-operator "$WAIT_MEDIUM"
+else
+  log "HOSTED_CLUSTER_VIP is empty: skipping the MetalLB operator (the hosted API uses a NodePort)"
+fi
 
 apply_manifest "$(manifest platform/gitops-operator.yaml)"
 wait_pods_match openshift-gitops-operator openshift-gitops-operator "$WAIT_MEDIUM"

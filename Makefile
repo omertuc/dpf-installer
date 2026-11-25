@@ -22,8 +22,8 @@ help:
 		'' \
 		'Phases (safe to re-run):' \
 		'  preflight       tools, kubeconfig, NFD, Hypershift, Zero Trust config validation' \
-		'  platform        dpu-worker-config, cert-manager, MetalLB, GitOps, maintenance-operator' \
-		'  cluster-prep    NFD, MetalLB, Argo CD, global IP forwarding' \
+		'  platform        dpu-worker-config, cert-manager, MetalLB (with a VIP), GitOps, maintenance-operator' \
+		'  cluster-prep    NFD, MetalLB (with a VIP), Argo CD, global IP forwarding' \
 		'  dpf             dpf-operator, DPFOperatorConfig; Zero Trust: bootstrap-token auth,' \
 		'                  BMC secret, DPUDiscovery/DPUDevice/DPUNode inventory' \
 		'  dpu-services    flavor, BFB, DPUDeployment, HBN, OVN, DTS, IPAM (host-trusted);' \

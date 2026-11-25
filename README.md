@@ -20,7 +20,7 @@ On the management cluster:
 - A storage class for hosted etcd (the example uses `lvms-vg1`)
 - Hosted control planes available through the multicluster engine (`multiclusterengine/mce`), with the Hypershift component enabled
 - The Node Feature Discovery operator already installed
-- A virtual IP for the hosted cluster API
+- A virtual IP for the hosted cluster API (optional with `HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica`; see below)
 
 You also need:
 
@@ -47,10 +47,12 @@ Set at least:
 | `OPENSHIFT_PULL_SECRET` | Path to the Red Hat pull secret |
 | `SSH_KEY` | Path to the SSH public key |
 | `CLUSTER_NAME`, `BASE_DOMAIN` | Used to derive `api.${CLUSTER_NAME}.${BASE_DOMAIN}` when `HOST_CLUSTER_API` is empty |
-| `HOSTED_CLUSTER_VIP` | API virtual IP for the hosted cluster |
+| `HOSTED_CLUSTER_VIP` | API virtual IP for the hosted cluster; may be empty with `HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica` |
 | `BMC_IP`, `BMC_USER`, `BMC_PASSWORD`, `BOOT_MAC`, `ROOT_DEVICE` | First DPU worker |
 
 Set `WORKER_COUNT=0` to skip BareMetalHost provisioning. For more than one worker, set `WORKER_COUNT` and add `WORKER_2_*`, `WORKER_3_*`, and so on, using the same field names as the first worker.
+
+With `HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica` you may leave `HOSTED_CLUSTER_VIP` empty. The HCP provisioner then exposes the hosted API through a NodePort on a management cluster node instead of a MetalLB LoadBalancer, the rendered `DPFHCPProvisioner` has no `virtualIP`, and `make platform`/`make cluster-prep` skip the MetalLB operator and instance. Use this on clusters without an L2 network MetalLB can announce on (for example, a cloud cluster). `HighlyAvailable` always needs the VIP.
 
 `.env` is gitignored. It holds pull-secret paths and BMC credentials. Do not commit it.
 
@@ -104,8 +106,8 @@ Each phase can be run on its own, and each one is safe to re-run:
 | Target | What it does |
 | --- | --- |
 | `make preflight` | Checks tools, kubeconfig, NFD, and Hypershift; in `zero-trust` mode also validates the Zero Trust configuration |
-| `make platform` | Installs dpu-worker-config, cert-manager, MetalLB, OpenShift GitOps, and the maintenance operator |
-| `make cluster-prep` | Configures NFD and MetalLB, creates the Argo CD instance, and enables global IP forwarding |
+| `make platform` | Installs dpu-worker-config, cert-manager, MetalLB (only with `HOSTED_CLUSTER_VIP`), OpenShift GitOps, and the maintenance operator |
+| `make cluster-prep` | Configures NFD and MetalLB (only with `HOSTED_CLUSTER_VIP`), creates the Argo CD instance, and enables global IP forwarding |
 | `make dpf` | Installs the DPF operator and applies `DPFOperatorConfig`; in `zero-trust` mode also powers on each server chassis through its BMC, publishes the BFB registry on `ZT_BFB_REGISTRY_PORT`, enables kube-apiserver bootstrap-token auth, and applies the DPU inventory (`DPUDiscovery` or `DPUDevice`/`DPUNode`) |
 | `make dpu-services` | Applies the BFB, flavor, `DPUDeployment`, and HBN, OVN-Kubernetes, and DOCA Telemetry configuration (`host-trusted`), or the BFB, Zero Trust flavor, `DPUDeployment`, and HBN-only dual-VRF chain (`zero-trust`) |
 | `make hosted` | Installs the HCP provisioner, creates secrets and the `DPUCluster`, and waits until the provisioner is Ready |
