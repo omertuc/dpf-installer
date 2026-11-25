@@ -18,7 +18,7 @@ On the management cluster:
 
 - A bare-metal OpenShift cluster, with the `openshift-machine-api` namespace
 - A storage class for hosted etcd (the example uses `lvms-vg1`)
-- Hosted control planes available through the multicluster engine (`multiclusterengine/mce`), with the Hypershift component enabled
+- Hosted control planes available through the multicluster engine (a `MultiClusterEngine` resource of any name), with the Hypershift component enabled
 - The Node Feature Discovery operator already installed
 - A virtual IP for the hosted cluster API (optional with `HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica`; see below)
 

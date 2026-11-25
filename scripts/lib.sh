@@ -706,19 +706,24 @@ wait_rollout() {
   done
 }
 
+# MultiClusterEngine is cluster-scoped and there is only ever one, whatever
+# its name (multiclusterengine/mce from the console, multiclusterengine-sample
+# from other installs), so it is found by kind.
 check_hypershift() {
-  local enabled
-  if ! oc get multiclusterengine mce >/dev/null 2>&1; then
-    die "multiclusterengine/mce not found. This install expects Hypershift on the management cluster."
+  local mce enabled
+  mce="$(oc get multiclusterengine -o name 2>/dev/null | head -1 || true)"
+  if [[ -z "$mce" ]]; then
+    die "No MultiClusterEngine found. This install expects Hypershift on the management cluster."
   fi
-  enabled=$(oc get multiclusterengine mce -o jsonpath='{.spec.overrides.components[?(@.name=="hypershift")].enabled}')
+  mce="multiclusterengine/${mce##*/}"
+  enabled=$(oc get "$mce" -o jsonpath='{.spec.overrides.components[?(@.name=="hypershift")].enabled}')
   if [[ "$enabled" == "false" ]]; then
-    die "Hypershift is disabled on multiclusterengine/mce. Enable spec.overrides.components[name=hypershift] before continuing."
+    die "Hypershift is disabled on ${mce}. Enable spec.overrides.components[name=hypershift] before continuing."
   fi
   if [[ -z "$enabled" ]]; then
-    log "multiclusterengine/mce has no hypershift override; assuming the platform default is enabled."
+    log "${mce} has no hypershift override; assuming the platform default is enabled."
   else
-    log "Hypershift component enabled: ${enabled}"
+    log "Hypershift component enabled on ${mce}: ${enabled}"
   fi
 }
 
