@@ -1,0 +1,56 @@
+# WORKER_PROVISIONING=virtual-media: installs one worker through its BMC from inside the cluster
+# (redfish-virtual-media.py): boots the install ISO as virtual media, waits for the install to
+# power the host off, ejects the media and boots the disk. Not retried: a retry would reinstall.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vmedia-${WORKER_NAME}
+  namespace: dpf-worker-provisioning
+  labels:
+    app: worker-virtual-media
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: ${WORKER_INSTALL_TIMEOUT}
+  template:
+    metadata:
+      labels:
+        app: worker-virtual-media
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redfish
+          image: registry.access.redhat.com/ubi9/ubi:latest
+          command: ["python3", "/scripts/redfish-virtual-media.py"]
+          env:
+            - name: RF_ADDRESS
+              value: "${BMC_IP}"
+            - name: RF_ISO_URL
+              value: "${WORKER_ISO_URL}"
+            - name: RF_INSTALL_TIMEOUT
+              value: "${WORKER_INSTALL_TIMEOUT}"
+            - name: RF_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ${WORKER_NAME}-bmc
+                  key: username
+            - name: RF_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ${WORKER_NAME}-bmc
+                  key: password
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: worker-virtual-media-scripts

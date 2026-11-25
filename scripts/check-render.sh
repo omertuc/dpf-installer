@@ -62,6 +62,15 @@ elif grep -F -q "virtualIP:" "$provisioner"; then
   die "Hosted cluster VIP is empty but virtualIP was rendered"
 fi
 
+vmedia_job="${GENERATED_DIR}/workers/virtual-media/redfish-job.yaml"
+grep -F -q "activeDeadlineSeconds: ${WORKER_INSTALL_TIMEOUT}" "$vmedia_job" || die "Virtual-media Job deadline was not rendered"
+grep -F -q "name: ${WORKER_NAME}-bmc" "$vmedia_job" || die "Virtual-media Job BMC secret was not rendered"
+grep -F -A1 "name: RF_PASSWORD" "$vmedia_job" | grep -q "valueFrom:" \
+  || die "Virtual-media Job must read the BMC password from its Secret"
+[[ "$(worker_iso_name /dev/vda)" == "worker-dev-vda.iso" ]] || die "Worker ISO name is wrong: $(worker_iso_name /dev/vda)"
+grep -F -q '"/data/worker$(printf '"'"'%s'"'"' "$dev" | tr / -).iso"' "${GENERATED_DIR}/workers/virtual-media/iso-server.yaml" \
+  || die "Worker ISO server names its ISOs differently than worker_iso_name"
+
 bmc="${GENERATED_DIR}/workers/bmc-secret.yaml"
 grep -F -q "username: ${BMC_USER}" "$bmc" || die "BMC username was not rendered"
 grep -F -q "password: ${BMC_PASSWORD}" "$bmc" || die "BMC password was not rendered"

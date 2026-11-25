@@ -1,0 +1,5 @@
+# WORKER_PROVISIONING=virtual-media: the worker install ISO server and the per-worker Redfish Jobs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dpf-worker-provisioning

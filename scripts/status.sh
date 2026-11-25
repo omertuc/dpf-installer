@@ -18,7 +18,11 @@ show "DPF operator pods" oc get pods -n dpf-operator-system
 show "DPUs" oc get dpu -n dpf-operator-system
 show "DPU services" oc get dpuservices -n dpf-operator-system
 show "Hosted provisioner" oc get dpfhcpprovisioner -n "$CLUSTERS_NAMESPACE"
-show "BareMetalHosts" oc get bmh -n openshift-machine-api
+if uses_virtual_media; then
+  show "Virtual-media worker installs" oc get deploy,job -n dpf-worker-provisioning
+else
+  show "BareMetalHosts" oc get bmh -n openshift-machine-api
+fi
 
 if oc get deploy/dpf-operator-controller-manager -n dpf-operator-system >/dev/null 2>&1; then
   show "dpfctl dpudeployments" \

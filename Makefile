@@ -53,6 +53,9 @@ help:
 		'  status          read-only summary of nodes, DPUs, and the hosted provisioner' \
 		'  install         preflight through the phases for the selected DPF_DEPLOYMENT_MODE' \
 		'' \
+		'WORKER_PROVISIONING=virtual-media in .env: install workers without Metal3, from an' \
+		'  in-cluster ISO through their BMCs (Redfish virtual media). See README.md.' \
+		'' \
 		'SIMULATED_DPUS_ONLY=true in .env: every DPU host is a simulated host-trusted DPU host' \
 		'  from dpusimaas (DPUSIMAAS_URL); requires NODES_MTU=1500. See README.md.' \
 		'' \
