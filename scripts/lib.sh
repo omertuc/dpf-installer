@@ -1090,6 +1090,40 @@ use_worker() {
   WORKER_SYSTEM_UUID="${!name:-}"
 }
 
+# AWS simulator only: keep the worker's existing OVS bridge and management
+# address. Deriving the gateway from the emulated PF fails because br-ex
+# owns the address. Scope the override to the UUID-verified worker.
+reconcile_simulated_dpu_host_ovn() {
+  local node="$1" ns=openshift-ovn-kubernetes cm=ovnkube-script-lib
+  local config updated info address cidr annotated
+  [[ "$node" =~ ^[a-z0-9.-]+$ ]] || die "Invalid simulated worker node name"
+  config=$(oc get configmap "$cm" -n "$ns" -o json)
+  updated=$(jq -ce --arg node "$node" '
+    ("# DPF AWS simulator gateway: " + $node + "\n") as $marker |
+    "gateway_interface=\"derive-from-mgmt-port\"" as $anchor |
+    if any(.data[]; contains($marker)) then empty
+    elif ([.data[] | split($anchor) | length - 1] | add) != 1 then error("unexpected OVN gateway script")
+    else .data |= map_values(sub($anchor; $marker +
+      "    if [ \"${K8S_NODE}\" = \"" + $node + "\" ]; then\n      gateway_interface=\"br-ex\"\n    else\n      " + $anchor + "\n    fi")) end
+  ' <<< "$config") || { [[ $? == 4 ]] || die "Cannot patch simulator OVN gateway"; }
+  if [[ -n "$updated" ]]; then
+    oc replace -f - <<< "$updated"
+    oc delete pods -n "$ns" -l app=ovnkube-node-dpu-host --field-selector "spec.nodeName=$node" --wait=false
+  fi
+  info=$(oc get node "$node" -o json)
+  address=$(jq -r '[.status.addresses[] | select(.type == "InternalIP" and (.address | contains(":") | not)) | .address] | first // empty' <<< "$info")
+  [[ -n "$address" ]] || return 0
+  cidr=$(python3 -c 'import ipaddress,sys; net=ipaddress.IPv4Network(sys.argv[1]); ip=ipaddress.IPv4Address(sys.argv[2]); assert ip in net; print(f"{ip}/{net.prefixlen}")' "$SIMULATED_DPU_HOST_LAN_CIDR" "$address") || die "Simulated worker address ${address} is not on its private LAN"
+  annotated=$(jq -c --arg cidr "$cidr" '
+    .metadata.annotations as $existing |
+    {metadata:{annotations:(["k8s.ovn.org/node-primary-ifaddr", "k8s.ovn.org/primary-dpu-host-addr"] |
+      map(select($existing[.] == null) | {key:.,value:({ipv4:$cidr}|tojson)}) | from_entries)}}
+  ' <<< "$info")
+  if jq -e '.metadata.annotations | length > 0' <<< "$annotated" >/dev/null; then
+    oc patch node "$node" --type=merge -p "$annotated"
+  fi
+}
+
 node_is_ready() {
   local node="$1"
   local ready
