@@ -132,6 +132,14 @@ while ((worker_index <= WORKER_COUNT)); do
         log "BareMetalHost ${WORKER_NAME} is provisioned. Waiting up to ${DPU_READY_TIMEOUT}s for the worker node and its DPUs to become Ready."
       fi
     fi
+    # A DHCP-named simulator must join the worker-dpu MCP before it can
+    # become Ready. Only label a Node whose UUID matches the leased VM.
+    if is_simulated_dpus && [[ -n "${WORKER_SYSTEM_UUID:-}" && "${sim_node_labeled:-}" != "$WORKER_NAME" ]]; then
+      if sim_node=$(find_worker_node "$WORKER_NAME"); then
+        oc label node "$sim_node" node-role.kubernetes.io/worker-dpu= k8s.ovn.org/dpu-host= --overwrite
+        sim_node_labeled="$WORKER_NAME"
+      fi
+    fi
     if worker_node_ready "$WORKER_NAME"; then
       if [[ "$node_ready_logged" == "0" ]]; then
         node_ready_logged=1

@@ -1055,6 +1055,7 @@ use_worker() {
     FIRST_BMC_PASSWORD="${BMC_PASSWORD:-}"
     FIRST_BOOT_MAC="${BOOT_MAC:-}"
     FIRST_ROOT_DEVICE="${ROOT_DEVICE:-}"
+    FIRST_WORKER_SYSTEM_UUID="${WORKER_SYSTEM_UUID:-}"
   fi
   if ((i == 1)); then
     WORKER_NAME="$FIRST_WORKER_NAME"
@@ -1063,6 +1064,7 @@ use_worker() {
     BMC_PASSWORD="$FIRST_BMC_PASSWORD"
     BOOT_MAC="$FIRST_BOOT_MAC"
     ROOT_DEVICE="$FIRST_ROOT_DEVICE"
+    WORKER_SYSTEM_UUID="$FIRST_WORKER_SYSTEM_UUID"
     if uses_virtual_media; then
       require_vars WORKER_NAME BMC_IP BMC_USER BMC_PASSWORD ROOT_DEVICE
       export BOOT_MAC="${BOOT_MAC:-}"
@@ -1084,6 +1086,8 @@ use_worker() {
   export BOOT_MAC="${!name:-}"
   name="WORKER_${i}_ROOT_DEVICE"
   export ROOT_DEVICE="${!name}"
+  name="WORKER_${i}_SYSTEM_UUID"
+  WORKER_SYSTEM_UUID="${!name:-}"
 }
 
 node_is_ready() {
@@ -1099,6 +1103,12 @@ node_is_ready() {
 find_worker_node() {
   local bmh_name="$1"
   local hw="" short="" candidate="" node=""
+  if is_simulated_dpus && [[ -n "${WORKER_SYSTEM_UUID:-}" ]]; then
+    oc get nodes -o json | jq -er --arg uuid "${WORKER_SYSTEM_UUID,,}" '
+      [.items[] | select((.status.nodeInfo.systemUUID // "" | ascii_downcase) == $uuid) | .metadata.name]
+      | select(length == 1) | .[0]'
+    return
+  fi
   hw="$(oc get bmh "$bmh_name" -n openshift-machine-api -o jsonpath='{.status.hardware.hostname}' 2>/dev/null || true)"
   short="${hw%%.*}"
   for candidate in "$bmh_name" "$hw" "$short"; do
