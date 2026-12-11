@@ -56,6 +56,32 @@ oc get pods -n dpf-operator-system
 if is_zero_trust; then
   configure_zero_trust_bfb_registry
   configure_zero_trust_dpu_inventory
+elif is_simulated_dpus && uses_virtual_media && [[ "${HOSTED_PLACE_ON_LVMS_WORKERS:-false}" == true ]]; then
+  # A new simulated worker needs the BFB before OVN and cluster DNS are up.
+  # Use a service we own so controller restarts do not reallocate its NodePort.
+  require_cmds jq
+  wait_for_named service bfb-registry "$WAIT_MEDIUM"
+  oc get service bfb-registry -n dpf-operator-system -o json | jq -e '
+    {apiVersion:"v1",kind:"Service",metadata:{name:"bfb-registry-sim-host",namespace:.metadata.namespace},
+     spec:{type:"NodePort",selector:.spec.selector,ports:[{name:"http",port:8082,targetPort:8082}]}}
+    | select(.spec.selector|length>0)' | oc apply -f -
+  registry_node=$(oc get nodes -l dpf-sim/storage=true -o json | jq -er '
+    [.items[] | select(any(.status.conditions[]; .type=="Ready" and .status=="True")) |
+     .status.addresses[] | select(.type=="InternalIP" and (.address|test("^[0-9.]+$"))) | .address][0]')
+  registry_port=$(oc get service bfb-registry-sim-host -n dpf-operator-system -o jsonpath='{.spec.ports[0].nodePort}')
+  [[ "$registry_port" =~ ^[0-9]+$ ]] || die 'BFB registry NodePort is not allocated'
+  registry_url="http://${registry_node}:${registry_port}"
+  oc patch dpfoperatorconfig dpfoperatorconfig -n dpf-operator-system --type=merge \
+    -p "$(jq -nc --arg url "$registry_url" '{spec:{provisioningController:{registry:{loadBalancerAddress:$url}}}}')"
+  # The override must reach new host agents before the workers phase starts.
+  registry_deadline=$((SECONDS + WAIT_MEDIUM))
+  until oc get deployment dpf-provisioning-controller-manager -n dpf-operator-system -o json \
+    | jq -e --arg arg "--bfb-registry-load-balancer-address=${registry_url}" \
+      'any(.spec.template.spec.containers[].args[]?; . == $arg)' >/dev/null; do
+    ((SECONDS < registry_deadline)) || die 'Provisioning controller did not adopt the BFB registry URL'
+    sleep 5
+  done
+  wait_rollout dpf-operator-system dpf-provisioning-controller-manager "$WAIT_MEDIUM"
 fi
 
 log "DPF operator configured"
