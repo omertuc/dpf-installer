@@ -1108,7 +1108,13 @@ reconcile_simulated_dpu_host_ovn() {
   ' <<< "$config") || { [[ $? == 4 ]] || die "Cannot patch simulator OVN gateway"; }
   if [[ -n "$updated" ]]; then
     oc replace -f - <<< "$updated"
-    oc delete pods -n "$ns" -l app=ovnkube-node-dpu-host --field-selector "spec.nodeName=$node" --wait=false
+    # The network operator may reconcile the script again. Don't restart a
+    # healthy OVN pod every time the bootstrap override has to be restored.
+    oc get pods -n "$ns" -l app=ovnkube-node-dpu-host --field-selector "spec.nodeName=$node" -o json |
+      jq -r '.items[] | select(.metadata.deletionTimestamp == null and any(.status.containerStatuses[]?; .name == "ovnkube-controller" and .state.waiting.reason == "CrashLoopBackOff")) | .metadata.name' |
+      while read -r ovn_pod; do
+        oc delete pod "$ovn_pod" -n "$ns" --wait=false
+      done
   fi
   info=$(oc get node "$node" -o json)
   address=$(jq -r '[.status.addresses[] | select(.type == "InternalIP" and (.address | contains(":") | not)) | .address] | first // empty' <<< "$info")
