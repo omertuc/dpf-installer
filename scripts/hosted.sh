@@ -35,18 +35,36 @@ if [[ -n "${DPF_HCP_PROVISIONER_IMAGE_REPO:-}" || -n "${DPF_HCP_PROVISIONER_IMAG
     --set image.pullPolicy=Always
   )
 fi
-helm_upgrade dpf-hcp-provisioner-operator \
+provisioner_namespace=dpf-hcp-provisioner-system
+provisioner_deployment=dpf-hcp-provisioner-operator
+wait_args=(--wait)
+if [[ -n "${DPF_HCP_PROVISIONER_IMAGE_PULL_SECRET:-}" ]]; then
+  oc get secret "$DPF_HCP_PROVISIONER_IMAGE_PULL_SECRET" -n "$provisioner_namespace" -o name
+  # The released chart does not expose imagePullSecrets. Let it create the
+  # service account first, then link the pull secret before waiting for pods.
+  wait_args=()
+fi
+helm_upgrade "$provisioner_deployment" \
   "$DPF_HCP_PROVISIONER_CHART" \
   --registry-config "$OPENSHIFT_PULL_SECRET" \
   --version "$DPF_HCP_PROVISIONER_VERSION" \
-  --namespace dpf-hcp-provisioner-system \
+  --namespace "$provisioner_namespace" \
   --create-namespace \
   --set provisionerConfig.manageDPUServiceTemplates="$manage_dpu_service_templates" \
-  "${image_args[@]}" \
-  --wait \
+  "${image_args[@]}" "${wait_args[@]}" \
   --timeout "$HELM_TIMEOUT"
 
-oc get pods -n dpf-hcp-provisioner-system
+if [[ -n "${DPF_HCP_PROVISIONER_IMAGE_PULL_SECRET:-}" ]]; then
+  service_account=$(oc get deployment "$provisioner_deployment" -n "$provisioner_namespace" \
+    -o jsonpath='{.spec.template.spec.serviceAccountName}')
+  [[ -n "$service_account" ]] || die 'Provisioner deployment has no service account'
+  oc secrets link "$service_account" "$DPF_HCP_PROVISIONER_IMAGE_PULL_SECRET" --for=pull -n "$provisioner_namespace"
+  # Only new pods inherit the service account's image pull secrets.
+  oc rollout restart deployment "$provisioner_deployment" -n "$provisioner_namespace"
+  oc rollout status deployment "$provisioner_deployment" -n "$provisioner_namespace" --timeout="$HELM_TIMEOUT"
+fi
+
+oc get pods -n "$provisioner_namespace"
 require_simulated_dpus
 apply_simulated_dpu_template_overrides
 oc get dpfhcpprovisionerconfigs.provisioning.dpu.hcp.io default -o yaml || true
