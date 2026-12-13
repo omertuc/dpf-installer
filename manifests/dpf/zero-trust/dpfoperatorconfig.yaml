@@ -4,6 +4,7 @@ metadata:
   name: dpfoperatorconfig
   namespace: dpf-operator-system
 spec:
+  ${DPF_DEPLOYMENT_MODE_CONFIG}
   imagePullSecrets:
     - dpf-pull-secret
   # Zero Trust never trusts the host OS: the host agent, host-based CNI

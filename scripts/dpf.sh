@@ -48,6 +48,14 @@ if is_zero_trust; then
   [[ "$ZT_DPU_DISCOVERY_MODE" == "static" ]] && SKIP_DPU_NODE_DISCOVERY=true
 fi
 
+# DPF v26.4 has no deploymentMode field; newer CRDs require it at creation.
+# Inspect the installed schema so rendering also works with development charts.
+mode_field=$(oc get crd dpfoperatorconfigs.operator.dpu.nvidia.com \
+  -o jsonpath='{.spec.versions[?(@.name=="v1alpha1")].schema.openAPIV3Schema.properties.spec.properties.deploymentMode.type}')
+export DPF_DEPLOYMENT_MODE_CONFIG=""
+if [[ "$mode_field" == string ]]; then
+  export DPF_DEPLOYMENT_MODE_CONFIG="deploymentMode: ${DPF_DEPLOYMENT_MODE}"
+fi
 apply_manifest "$(manifest "$(dpfoperatorconfig_manifest)")"
 wait_rollout dpf-operator-system dpf-provisioning-controller-manager "$WAIT_MEDIUM"
 wait_rollout dpf-operator-system dpuservice-controller-manager "$WAIT_MEDIUM"
