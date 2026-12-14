@@ -11,6 +11,13 @@ require_vars \
   MAINTENANCE_OPERATOR_CHART MAINTENANCE_OPERATOR_VERSION \
   GITOPS_OPERATOR_CHANNEL GITOPS_OPERATOR_CSV
 
+if is_simulated_dpus && uses_virtual_media && [[ "${HOSTED_PLACE_ON_LVMS_WORKERS:-false}" == true ]]; then
+  # A single-replica hosted control plane can block later worker drains.
+  # Settle the registry policy before creating any hosted workloads.
+  require_simulated_dpus
+  apply_simulated_hostdriver_mirror
+fi
+
 log "Installing dpu-worker-config ${DPU_WORKER_CONFIG_VERSION}"
 helm_upgrade dpu-worker-config \
   "$DPU_WORKER_CONFIG_CHART" \

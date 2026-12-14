@@ -669,7 +669,7 @@ apply_simulated_dpu_hosts() {
     || die "MachineConfigPool worker-dpu not found. Run 'make platform' first (dpu-worker-config creates it)."
   log "SIMULATED_DPUS_ONLY=true: applying the simulated BlueField host MachineConfig, hostdriver mirror, and fabric routes"
   apply_manifest "$(manifest simulated-dpus/machineconfig.yaml)"
-  apply_manifest "$(manifest simulated-dpus/hostdriver-mirror.yaml)"
+  apply_simulated_hostdriver_mirror
   apply_manifest "$(manifest simulated-dpus/fabric-routes.yaml)"
   log "Waiting up to ${WAIT_MEDIUM}s for MachineConfigPool worker-dpu to render ${mc}"
   start=$SECONDS
@@ -681,12 +681,15 @@ apply_simulated_dpu_hosts() {
     fi
     sleep 10
   done
+  log "Simulated DPU host configuration applied"
+}
+
+apply_simulated_hostdriver_mirror() {
+  apply_manifest "$(manifest simulated-dpus/hostdriver-mirror.yaml)"
   if uses_virtual_media && [[ "${HOSTED_PLACE_ON_LVMS_WORKERS:-false}" == true ]]; then
-    # The ImageTagMirrorSet changes the management pools' registry config. A
-    # drain can interrupt the ISO server or the non-retryable Redfish job.
+    # A drain can interrupt the ISO server or the non-retryable Redfish job.
     wait_for_simulated_hostdriver_mirror
   fi
-  log "Simulated DPU host configuration applied"
 }
 
 wait_for_simulated_hostdriver_mirror() {
