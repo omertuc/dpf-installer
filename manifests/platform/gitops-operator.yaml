@@ -28,7 +28,7 @@ spec:
       value: "cluster-admin"
     - name: SERVER_CLUSTER_ROLE
       value: "cluster-admin"
-  installPlanApproval: Automatic
+  installPlanApproval: ${GITOPS_OPERATOR_APPROVAL}
   name: openshift-gitops-operator
   source: redhat-operators
   sourceNamespace: openshift-marketplace

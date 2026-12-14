@@ -43,7 +43,26 @@ else
 fi
 
 apply_manifest "$(manifest platform/gitops-operator.yaml)"
-wait_pods_match openshift-gitops-operator openshift-gitops-operator "$WAIT_MEDIUM"
+gitops_ns=openshift-gitops-operator
+if [[ "$GITOPS_OPERATOR_APPROVAL" == Manual ]]; then
+  installed_csv=$(oc get subscription "$gitops_ns" -n "$gitops_ns" -o jsonpath='{.status.installedCSV}')
+  if [[ "$installed_csv" != "$GITOPS_OPERATOR_CSV" ]]; then
+    plan=$(oc wait subscription "$gitops_ns" -n "$gitops_ns" \
+      --for='jsonpath={.status.installPlanRef.name}' --timeout="${WAIT_MEDIUM}s" \
+      -o jsonpath='{.status.installPlanRef.name}')
+    [[ -n "$plan" ]] || die 'GitOps subscription has no install plan'
+    plan_csvs=$(oc get installplan "$plan" -n "$gitops_ns" \
+      -o jsonpath='{range .spec.clusterServiceVersionNames[*]}{.}{"\n"}{end}')
+    # Approve the configured starting CSV, not subsequent upgrades.
+    grep -Fxq "$GITOPS_OPERATOR_CSV" <<< "$plan_csvs" || die "GitOps install plan $plan does not contain $GITOPS_OPERATOR_CSV"
+    while IFS= read -r csv; do
+      [[ "$csv" != openshift-gitops-operator.* || "$csv" == "$GITOPS_OPERATOR_CSV" ]] \
+        || die "GitOps install plan $plan also contains unpinned $csv"
+    done <<< "$plan_csvs"
+    oc patch installplan "$plan" -n "$gitops_ns" --type=merge -p '{"spec":{"approved":true}}'
+  fi
+fi
+wait_pods_match "$gitops_ns" "$gitops_ns" "$WAIT_MEDIUM"
 
 log "Installing maintenance-operator ${MAINTENANCE_OPERATOR_VERSION}"
 helm_upgrade maintenance-operator "$MAINTENANCE_OPERATOR_CHART" \

@@ -49,6 +49,7 @@ ENV_VARS=(
   BMC_IP
   GITOPS_OPERATOR_CHANNEL
   GITOPS_OPERATOR_CSV
+  GITOPS_OPERATOR_APPROVAL
   ZT_DPU_DISCOVERY_NAME
   ZT_DPU_BMC_IP_RANGE_START
   ZT_DPU_BMC_IP_RANGE_END
@@ -168,6 +169,9 @@ load_env() {
 }
 
 apply_derived() {
+  export GITOPS_OPERATOR_APPROVAL="${GITOPS_OPERATOR_APPROVAL:-Automatic}"
+  [[ "$GITOPS_OPERATOR_APPROVAL" == Automatic || "$GITOPS_OPERATOR_APPROVAL" == Manual ]] \
+    || die 'GITOPS_OPERATOR_APPROVAL must be Automatic or Manual'
   if [[ -n "${CLUSTER_NAME:-}" && -n "${BASE_DOMAIN:-}" ]]; then
     : "${HOST_CLUSTER_API:=api.${CLUSTER_NAME}.${BASE_DOMAIN}}"
   fi
