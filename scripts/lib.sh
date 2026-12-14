@@ -681,7 +681,40 @@ apply_simulated_dpu_hosts() {
     fi
     sleep 10
   done
+  if uses_virtual_media && [[ "${HOSTED_PLACE_ON_LVMS_WORKERS:-false}" == true ]]; then
+    # The ImageTagMirrorSet changes the management pools' registry config. A
+    # drain can interrupt the ISO server or the non-retryable Redfish job.
+    wait_for_simulated_hostdriver_mirror
+  fi
   log "Simulated DPU host configuration applied"
+}
+
+wait_for_simulated_hostdriver_mirror() {
+  local deadline=$((SECONDS + WAIT_HOSTED)) pool state rendered source config
+  require_cmds jq base64
+  for pool in master worker; do
+    log "Waiting for management pool ${pool} to finish the simulated hostdriver mirror rollout"
+    while ((SECONDS < deadline)); do
+      state=$(oc get mcp "$pool" -o json)
+      rendered=$(jq -r '.spec.configuration.name // empty' <<< "$state")
+      if [[ -n "$rendered" ]] && jq -e --arg rendered "$rendered" '
+        .status.configuration.name == $rendered and
+        any(.status.conditions[]?; .type == "Updated" and .status == "True") and
+        .status.machineCount > 0 and .status.readyMachineCount == .status.machineCount
+      ' <<< "$state" >/dev/null; then
+        source=$(oc get machineconfig "$rendered" -o jsonpath='{.spec.config.storage.files[?(@.path=="/etc/containers/registries.conf")].contents.source}')
+        if [[ "$source" == data:*';base64,'* ]] &&
+           config=$(base64 -d <<< "${source#*,}") &&
+           grep -Fq -- "$SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO" <<< "$config"; then
+          log "Management pool ${pool} is ready on ${rendered} with the simulated hostdriver mirror"
+          continue 2
+        fi
+      fi
+      sleep 10
+    done
+    oc get mcp "$pool" || true
+    die "Management pool ${pool} did not finish the hostdriver mirror rollout within ${WAIT_HOSTED}s"
+  done
 }
 
 # Points the HCP provisioner's OVN DPUServiceTemplate at the simulated DPUs'
