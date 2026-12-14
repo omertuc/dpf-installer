@@ -51,10 +51,12 @@ if [[ "$GITOPS_OPERATOR_APPROVAL" == Manual ]]; then
       --for='jsonpath={.status.installPlanRef.name}' --timeout="${WAIT_MEDIUM}s" \
       -o jsonpath='{.status.installPlanRef.name}')
     [[ -n "$plan" ]] || die 'GitOps subscription has no install plan'
+    # JSONPath `{.}` does not emit the current element of a string array.
     plan_csvs=$(oc get installplan "$plan" -n "$gitops_ns" \
-      -o jsonpath='{range .spec.clusterServiceVersionNames[*]}{.}{"\n"}{end}')
+      -o go-template='{{range .spec.clusterServiceVersionNames}}{{println .}}{{end}}')
     # Approve the configured starting CSV, not subsequent upgrades.
-    grep -Fxq "$GITOPS_OPERATOR_CSV" <<< "$plan_csvs" || die "GitOps install plan $plan does not contain $GITOPS_OPERATOR_CSV"
+    grep -Fxq "$GITOPS_OPERATOR_CSV" <<< "$plan_csvs" \
+      || die "GitOps install plan $plan does not contain $GITOPS_OPERATOR_CSV (found: ${plan_csvs:-none})"
     while IFS= read -r csv; do
       [[ "$csv" != openshift-gitops-operator.* || "$csv" == "$GITOPS_OPERATOR_CSV" ]] \
         || die "GitOps install plan $plan also contains unpinned $csv"
