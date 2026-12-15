@@ -16,9 +16,14 @@ if is_zero_trust; then
 fi
 
 log "Installing dpf-operator ${DPF_VERSION}"
-helm repo add --force-update dpf-repository "$DPF_HELM_REPO"
-helm repo update dpf-repository
-helm_upgrade dpf-operator dpf-repository/dpf-operator \
+if [[ "$DPF_HELM_REPO" == oci://* ]]; then
+  dpf_chart="${DPF_HELM_REPO%/}/dpf-operator"
+else
+  helm repo add --force-update dpf-repository "$DPF_HELM_REPO"
+  helm repo update dpf-repository
+  dpf_chart=dpf-repository/dpf-operator
+fi
+helm_upgrade dpf-operator "$dpf_chart" \
   --namespace dpf-operator-system \
   --version "$DPF_VERSION" \
   --set kamajiEtcdDefrag.enabled=false \
@@ -56,7 +61,16 @@ export DPF_DEPLOYMENT_MODE_CONFIG=""
 if [[ "$mode_field" == string ]]; then
   export DPF_DEPLOYMENT_MODE_CONFIG="deploymentMode: ${DPF_DEPLOYMENT_MODE}"
 fi
-apply_manifest "$(manifest "$(dpfoperatorconfig_manifest)")"
+if [[ -n "${DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL:-}" ]]; then
+  bootstrap_field=$(oc get crd dpfoperatorconfigs.operator.dpu.nvidia.com \
+    -o jsonpath='{.spec.versions[?(@.name=="v1alpha1")].schema.openAPIV3Schema.properties.spec.properties.provisioningController.properties.dpuAgentBootstrapCredential.type}')
+  [[ "$bootstrap_field" == string ]] || die 'Selected DPF chart does not support dpuAgentBootstrapCredential'
+  require_cmds yq
+  yq '.spec.provisioningController.dpuAgentBootstrapCredential = strenv(DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL)' \
+    "$(manifest "$(dpfoperatorconfig_manifest)")" | oc apply -f -
+else
+  apply_manifest "$(manifest "$(dpfoperatorconfig_manifest)")"
+fi
 wait_rollout dpf-operator-system dpf-provisioning-controller-manager "$WAIT_MEDIUM"
 wait_rollout dpf-operator-system dpuservice-controller-manager "$WAIT_MEDIUM"
 oc get pods -n dpf-operator-system
