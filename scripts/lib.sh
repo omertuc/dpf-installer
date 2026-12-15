@@ -739,7 +739,11 @@ configure_simulated_bfb_registry() {
   wait_for_named service bfb-registry "$WAIT_MEDIUM"
   svc=$(oc get service bfb-registry -n "$ns" -o json)
   if jq -e 'any(.spec.ports[]; .name == "https")' <<< "$svc" >/dev/null; then
-    configure_simulated_bfb_registry_https
+    if [[ "${DPF_SIM_BFB_STABLE_DNS:-false}" == true ]]; then
+      configure_simulated_bfb_registry_dns
+    else
+      configure_simulated_bfb_registry_https
+    fi
     return
   fi
 
@@ -755,6 +759,45 @@ configure_simulated_bfb_registry() {
   [[ "$port" =~ ^[0-9]+$ ]] || die 'BFB registry NodePort is not allocated'
   set_simulated_bfb_registry_url "http://${node}:${port}"
 }
+
+configure_simulated_bfb_registry_dns() (
+  local ns=dpf-operator-system name=bfb-registry ca node port url deadline status
+  local conf=/etc/dpusimaas/dnsmasq.conf record=/etc/dpusimaas/bfb-registry.host-record.conf
+  require_cmds curl dnsmasq systemctl
+  [[ -w "$conf" ]] || die 'Stable BFB DNS requires running the installer on the private-LAN simulator hypervisor'
+  # The vendor cert always includes bfb-registry. A ready management worker's
+  # Cluster-policy NodePort forwards to the active registry, wherever it runs.
+  node=$(oc get nodes -l dpf-sim/storage=true -o json | jq -er '
+    [.items[] | select(any(.status.conditions[]; .type == "Ready" and .status == "True")) |
+     .status.addresses[] | select(.type == "InternalIP" and (.address|test("^[0-9.]+$"))) | .address][0]')
+  port=$(oc get service bfb-registry -n "$ns" -o jsonpath='{.spec.ports[?(@.name=="https")].nodePort}')
+  [[ "$port" =~ ^[0-9]+$ ]] || die 'BFB registry has no HTTPS NodePort'
+  local config="host-record=${name},${node},60" include="conf-file=${record}"
+  if ! grep -Fxq "$config" "$record" 2>/dev/null || ! grep -Fxq "$include" "$conf"; then
+    printf '%s\n' "$config" > "$record"
+    if ! grep -Fxq "$include" "$conf"; then
+      printf '\n%s\n' "$include" >> "$conf"
+    fi
+    dnsmasq --test --conf-file="$conf"
+    systemctl restart dpusimaas-dnsmasq.service
+  fi
+  systemctl is-active --quiet dpusimaas-dnsmasq.service
+  url="https://${name}:${port}"
+  set_simulated_bfb_registry_url "$url"
+  ca=$(mktemp)
+  trap 'rm -f -- "$ca"' EXIT
+  deadline=$((SECONDS + WAIT_SHORT))
+  while ((SECONDS < deadline)); do
+    if oc get configmap dpf-ca-trust-bundle -n "$ns" -o jsonpath='{.data.ca\.crt}' > "$ca" && [[ -s "$ca" ]] &&
+       status=$(curl -s --max-time 6 --cacert "$ca" --resolve "${name}:${port}:${node}" -o /dev/null -w '%{http_code}' "$url/") &&
+       [[ "$status" =~ ^(2[0-9][0-9]|403|404)$ ]]; then
+      log "Verified BFB registry TLS at ${url} via management worker ${node}"
+      return 0
+    fi
+    sleep 5
+  done
+  die 'Could not verify the DPF HTTPS BFB registry DNS name with its published CA'
+)
 
 configure_simulated_bfb_registry_https() (
   local ns=dpf-operator-system ca node port url status deadline
