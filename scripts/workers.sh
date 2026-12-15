@@ -98,6 +98,8 @@ while ((worker_index <= WORKER_COUNT)); do
   dpu_wait_logged=0
   last_state=""
   last_hostname=""
+  template_deadline=0
+  templates_found=false
   while true; do
     approve_pending_csrs
     # Fail fast when the discovered hardware is outside the supported
@@ -141,6 +143,23 @@ while ((worker_index <= WORKER_COUNT)); do
       if [[ "${sim_node_labeled:-}" != "$WORKER_NAME" ]]; then
         oc label node "$sim_node" node-role.kubernetes.io/worker-dpu= k8s.ovn.org/dpu-host= --overwrite
         sim_node_labeled="$WORKER_NAME"
+      fi
+      # The OVN operator creates its DPU-host DaemonSet only after the worker
+      # is labeled. Template creation needs that DaemonSet, not a Ready node.
+      if uses_virtual_media && [[ "${HOSTED_PLACE_ON_LVMS_WORKERS:-false}" == true && "$templates_found" == false ]]; then
+        if ((template_deadline == 0)); then
+          template_deadline=$((SECONDS + WAIT_MEDIUM))
+          log "Waiting up to ${WAIT_MEDIUM}s for DPU service templates after labeling ${sim_node}"
+        fi
+        if oc get -n dpf-operator-system dpuservicetemplate/ovn dpuservicetemplate/hbn \
+          dpuservicetemplate/doca-telemetry-service -o name >/dev/null 2>&1; then
+          templates_found=true
+          log 'DPU service templates exist'
+        elif ((SECONDS >= template_deadline)); then
+          oc logs -n dpf-hcp-provisioner-system deployment/dpf-hcp-provisioner-operator --tail=300 \
+            | grep -F 'Failed to ensure DPUServiceTemplates' | tail -5 || true
+          die "DPUServiceTemplates are missing ${WAIT_MEDIUM}s after labeling ${sim_node}"
+        fi
       fi
     fi
     if worker_node_ready "$WORKER_NAME"; then
