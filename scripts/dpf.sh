@@ -47,17 +47,12 @@ if is_zero_trust; then
 
   apply_manifest "$(manifest dpf/zero-trust/bmc-shared-password.yaml)"
 
-  apply_dpu_bootstrap_auth
+  if [[ "${DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL:-}" != ServiceAccountToken ]]; then
+    apply_dpu_bootstrap_auth
+  fi
 
   export SKIP_DPU_NODE_DISCOVERY=false
   [[ "$ZT_DPU_DISCOVERY_MODE" == "static" ]] && SKIP_DPU_NODE_DISCOVERY=true
-elif [[ "${DPF_SIM_DPU_AGENT_BOOTSTRAP_AUTH:-false}" == true ]]; then
-  if ! is_simulated_dpus || [[ "${DPF_VERSION#v}" != 26.8.0 ]]; then
-    die 'DPF_SIM_DPU_AGENT_BOOTSTRAP_AUTH requires simulated DPUs and stock DPF 26.8.0'
-  fi
-  # The stock agent authenticates to the management API with a per-DPU
-  # bootstrap token, even in host-trusted mode.
-  apply_dpu_bootstrap_auth
 fi
 
 # DPF v26.4 has no deploymentMode field; newer CRDs require it at creation.
@@ -68,16 +63,18 @@ export DPF_DEPLOYMENT_MODE_CONFIG=""
 if [[ "$mode_field" == string ]]; then
   export DPF_DEPLOYMENT_MODE_CONFIG="deploymentMode: ${DPF_DEPLOYMENT_MODE}"
 fi
-if [[ -n "${DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL:-}" ]]; then
-  bootstrap_field=$(oc get crd dpfoperatorconfigs.operator.dpu.nvidia.com \
-    -o jsonpath='{.spec.versions[?(@.name=="v1alpha1")].schema.openAPIV3Schema.properties.spec.properties.provisioningController.properties.dpuAgentBootstrapCredential.type}')
-  [[ "$bootstrap_field" == string ]] || die 'Selected DPF chart does not support dpuAgentBootstrapCredential'
-  require_cmds yq
-  yq '.spec.provisioningController.dpuAgentBootstrapCredential = strenv(DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL)' \
-    "$(manifest "$(dpfoperatorconfig_manifest)")" | oc apply -f -
-else
-  apply_manifest "$(manifest "$(dpfoperatorconfig_manifest)")"
-fi
+export DPF_DPU_AGENT_BOOTSTRAP_CONFIG=""
+case "${DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL:-}" in
+  '') ;;
+  BootstrapToken|ServiceAccountToken)
+    bootstrap_field=$(oc get crd dpfoperatorconfigs.operator.dpu.nvidia.com \
+      -o jsonpath='{.spec.versions[?(@.name=="v1alpha1")].schema.openAPIV3Schema.properties.spec.properties.provisioningController.properties.dpuAgentBootstrapCredential.type}')
+    [[ "$bootstrap_field" == string ]] || die 'Selected DPF chart does not support dpuAgentBootstrapCredential'
+    DPF_DPU_AGENT_BOOTSTRAP_CONFIG="dpuAgentBootstrapCredential: ${DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL}"
+    ;;
+  *) die 'DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL must be BootstrapToken or ServiceAccountToken' ;;
+esac
+apply_manifest "$(manifest "$(dpfoperatorconfig_manifest)")"
 wait_rollout dpf-operator-system dpf-provisioning-controller-manager "$WAIT_MEDIUM"
 wait_rollout dpf-operator-system dpuservice-controller-manager "$WAIT_MEDIUM"
 oc get pods -n dpf-operator-system
