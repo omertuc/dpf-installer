@@ -27,6 +27,7 @@ spec:
     dpuLinkerCachePath: /etc/ld.so.cache
     dpuOptLibraryPath: /usr/opt
   provisioningController:
+    ${DPF_DPU_AGENT_BOOTSTRAP_CONFIG}
     enableDynamicBFCFGTemplates: true
     hostAgentDNSPolicy: Default
     dmsTimeout: 900

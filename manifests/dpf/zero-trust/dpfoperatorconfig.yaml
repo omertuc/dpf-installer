@@ -34,6 +34,7 @@ spec:
     kubernetesAPIServerPort: ${TARGETCLUSTER_API_SERVER_PORT}
     kubernetesAPIServerVIP: ${HOST_CLUSTER_API}
   provisioningController:
+    ${DPF_DPU_AGENT_BOOTSTRAP_CONFIG}
     enableDynamicBFCFGTemplates: true
     hostAgentDNSPolicy: Default
     dmsTimeout: 900
