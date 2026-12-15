@@ -96,3 +96,13 @@ oc wait "dpfhcpprovisioner/${HOSTED_CLUSTER_NAME}" -n "$CLUSTERS_NAMESPACE" \
 oc get dpfhcpprovisioner -n "$CLUSTERS_NAMESPACE"
 oc get dpucluster "$HOSTED_CLUSTER_NAME" -n dpf-operator-system
 log "Hosted cluster provisioner is Ready"
+
+if is_simulated_dpus && uses_virtual_media && [[ "${HOSTED_PLACE_ON_LVMS_WORKERS:-false}" == true ]]; then
+  # Ready covers hosted Ignition, not the templates needed to create any DPU.
+  if ! oc wait -n dpf-operator-system --for=create --timeout="${WAIT_MEDIUM}s" \
+    dpuservicetemplate/ovn dpuservicetemplate/hbn dpuservicetemplate/doca-telemetry-service; then
+    oc logs -n "$provisioner_namespace" "deployment/$provisioner_deployment" --tail=300 \
+      | grep -F 'Failed to ensure DPUServiceTemplates' | tail -5 || true
+    die 'DPUServiceTemplates are missing; cannot start simulated worker provisioning'
+  fi
+fi
