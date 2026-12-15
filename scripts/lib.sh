@@ -79,7 +79,7 @@ ENV_VARS=(
   HOSTED_CLUSTER_VIP_SPEC HOSTED_NODE_SELECTOR_SPEC
   SRIOV_VF_RDMA
   SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO SIMULATED_DPU_HOSTDRIVER_SOURCE_REPO
-  SIMULATED_DPU_OVS_CNI_CONFIG DPF_DEPLOYMENT_MODE_CONFIG DPF_DPU_AGENT_BOOTSTRAP_CONFIG
+  SIMULATED_DPU_OVS_CNI_CONFIG SIMULATED_DPU_CNI_INSTALLER_CONFIG DPF_DEPLOYMENT_MODE_CONFIG DPF_DPU_AGENT_BOOTSTRAP_CONFIG
   SIMULATED_DPU_OVN_DPU_MANIFESTS
   SIMULATED_DPU_HOST_SCRIPT_B64
   SIMULATED_DPU_UDEV_RULES_B64
@@ -637,14 +637,22 @@ compute_simulated_dpu_values() {
   local dir="${MANIFESTS_DIR}/simulated-dpus"
   SRIOV_VF_RDMA=true
   SIMULATED_DPU_OVS_CNI_CONFIG=""
+  SIMULATED_DPU_CNI_INSTALLER_CONFIG='disable: true'
   SIMULATED_DPU_OVN_DPU_MANIFESTS=""
   if is_simulated_dpus; then
     # Simulated BlueField VFs (igb) have no RDMA.
     SRIOV_VF_RDMA=false
-    # Simulated SF device IDs need ovs-cni's simulated-SF support.
-    SIMULATED_DPU_OVS_CNI_CONFIG="ovsCNI:
+    # Simulated SF device IDs need ovs-cni's simulated-SF support. Newer
+    # releases install it via cniInstaller instead of the legacy ovsCNI.
+    if [[ -n "${SIMULATED_DPU_CNI_INSTALLER_IMAGE:-}" ]]; then
+      SIMULATED_DPU_CNI_INSTALLER_CONFIG="disable: false
+    installer:
+      image: ${SIMULATED_DPU_CNI_INSTALLER_IMAGE}"
+    else
+      SIMULATED_DPU_OVS_CNI_CONFIG="ovsCNI:
     cni:
       image: ${SIMULATED_DPU_OVS_CNI_IMAGE}"
+    fi
     # The simulated DPUs' OVN chart: --simulate-dpu, and the host PF MAC from the node name.
     SIMULATED_DPU_OVN_DPU_MANIFESTS="simulateDPU: true"
   fi
@@ -653,7 +661,7 @@ compute_simulated_dpu_values() {
   SIMULATED_DPU_HOST_SCRIPT_B64="$(base64 <"${dir}/dpusim-bf3-host.sh" | tr -d '\n')"
   SIMULATED_DPU_UDEV_RULES_B64="$(base64 <"${dir}/99-dpusim.rules" | tr -d '\n')"
   SIMULATED_DPU_DPUSIMAAS_ENV_B64="$(printf 'DPUSIMAAS_URL=%s\n' "${DPUSIMAAS_URL%/}" | base64 | tr -d '\n')"
-  export SRIOV_VF_RDMA SIMULATED_DPU_OVS_CNI_CONFIG SIMULATED_DPU_OVN_DPU_MANIFESTS \
+  export SRIOV_VF_RDMA SIMULATED_DPU_OVS_CNI_CONFIG SIMULATED_DPU_CNI_INSTALLER_CONFIG SIMULATED_DPU_OVN_DPU_MANIFESTS \
     DPUSIMAAS_FABRIC_URL SIMULATED_DPU_HOST_SCRIPT_B64 SIMULATED_DPU_UDEV_RULES_B64 \
     SIMULATED_DPU_DPUSIMAAS_ENV_B64
 }
