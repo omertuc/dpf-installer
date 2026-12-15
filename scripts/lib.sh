@@ -720,7 +720,75 @@ wait_for_simulated_hostdriver_mirror() {
   done
 }
 
-# Points the HCP provisioner's OVN DPUServiceTemplate at the simulated DPUs'
+set_simulated_bfb_registry_url() {
+  local url=$1 deadline=$((SECONDS + WAIT_MEDIUM))
+  oc patch dpfoperatorconfig dpfoperatorconfig -n dpf-operator-system --type=merge \
+    -p "$(jq -nc --arg url "$url" '{spec:{provisioningController:{registry:{loadBalancerAddress:$url}}}}')"
+  until oc get deployment dpf-provisioning-controller-manager -n dpf-operator-system -o json \
+    | jq -e --arg arg "--bfb-registry-load-balancer-address=${url}" \
+      'any(.spec.template.spec.containers[].args[]?; . == $arg)' >/dev/null; do
+    ((SECONDS < deadline)) || die 'Provisioning controller did not adopt the BFB registry URL'
+    sleep 5
+  done
+  wait_rollout dpf-operator-system dpf-provisioning-controller-manager "$WAIT_MEDIUM"
+}
+
+configure_simulated_bfb_registry() {
+  local ns=dpf-operator-system svc node port
+  require_cmds jq
+  wait_for_named service bfb-registry "$WAIT_MEDIUM"
+  svc=$(oc get service bfb-registry -n "$ns" -o json)
+  if jq -e 'any(.spec.ports[]; .name == "https")' <<< "$svc" >/dev/null; then
+    configure_simulated_bfb_registry_https
+    return
+  fi
+
+  # Older DPF uses HTTP; the separate service preserves its NodePort across restarts.
+  jq -e '
+    {apiVersion:"v1",kind:"Service",metadata:{name:"bfb-registry-sim-host",namespace:.metadata.namespace},
+     spec:{type:"NodePort",selector:.spec.selector,ports:[{name:"http",port:8082,targetPort:8082}]}}
+    | select(.spec.selector|length>0)' <<< "$svc" | oc apply -f -
+  node=$(oc get nodes -l dpf-sim/storage=true -o json | jq -er '
+    [.items[] | select(any(.status.conditions[]; .type=="Ready" and .status=="True")) |
+     .status.addresses[] | select(.type=="InternalIP" and (.address|test("^[0-9.]+$"))) | .address][0]')
+  port=$(oc get service bfb-registry-sim-host -n "$ns" -o jsonpath='{.spec.ports[0].nodePort}')
+  [[ "$port" =~ ^[0-9]+$ ]] || die 'BFB registry NodePort is not allocated'
+  set_simulated_bfb_registry_url "http://${node}:${port}"
+}
+
+configure_simulated_bfb_registry_https() (
+  local ns=dpf-operator-system ca node port url status deadline
+  require_cmds curl
+  ca=$(mktemp)
+  trap 'rm -f -- "$ca"' EXIT
+  # DPF signs for the registry pod's host IP, not arbitrary NodePort IPs.
+  # Restarting the controller can move the registry, so verify the URL after
+  # the rollout and retry with the newly advertised host IP if it moved.
+  for _ in 1 2 3; do
+    oc wait pod/bfb-registry -n "$ns" --for=condition=Ready --timeout="${WAIT_MEDIUM}s"
+    node=$(oc get pod bfb-registry -n "$ns" -o jsonpath='{.status.hostIP}')
+    port=$(oc get service bfb-registry -n "$ns" -o jsonpath='{.spec.ports[?(@.name=="https")].nodePort}')
+    [[ "$node" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ ]] || die 'BFB registry has no HTTPS NodePort or IPv4 host address'
+    url="https://${node}:${port}"
+    set_simulated_bfb_registry_url "$url"
+    deadline=$((SECONDS + WAIT_SHORT))
+    while ((SECONDS < deadline)); do
+      if [[ $(oc get pod bfb-registry -n "$ns" -o jsonpath='{.status.hostIP}' 2>/dev/null || true) != "$node" ]]; then
+        break
+      fi
+      if oc get configmap dpf-ca-trust-bundle -n "$ns" -o jsonpath='{.data.ca\.crt}' > "$ca" && [[ -s "$ca" ]] &&
+         status=$(curl -s --max-time 6 --cacert "$ca" -o /dev/null -w '%{http_code}' "$url/") &&
+         [[ "$status" =~ ^(2[0-9][0-9]|403|404)$ ]]; then
+        log "Verified BFB registry TLS at ${url}"
+        return 0
+      fi
+      sleep 5
+    done
+  done
+  die 'Could not verify the DPF HTTPS BFB registry NodePort with its published CA'
+)
+
+# Points the HCP provisioner's at the simulated DPUs'
 # OVN chart (dpuManifests.simulateDPU) through its dpuservicetemplate-overrides
 # ConfigMap, keyed by the DPF major.minor. No-op unless SIMULATED_DPUS_ONLY=true.
 apply_simulated_dpu_template_overrides() {

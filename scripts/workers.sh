@@ -161,6 +161,12 @@ while ((worker_index <= WORKER_COUNT)); do
           die "DPUServiceTemplates are missing ${WAIT_MEDIUM}s after labeling ${sim_node}"
         fi
       fi
+      if [[ "$templates_found" == true ]] && terminated_dpus=$(oc get dpu -n dpf-operator-system -o json | jq -r --arg node "$sim_node" '
+        .items[] | select(.spec.dpuNodeName == $node and .status.phase == "Error")
+        | select(any(.status.conditions[]?; .reason == "InstallationTerminated")) | .metadata.name
+      ') && [[ -n "$terminated_dpus" ]]; then
+        die "DPF exhausted its OS install retries for ${terminated_dpus} (InstallationTerminated)"
+      fi
     fi
     if worker_node_ready "$WORKER_NAME"; then
       if [[ "$node_ready_logged" == "0" ]]; then
