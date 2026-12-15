@@ -6,7 +6,7 @@ metadata:
   name: simulated-dpu-hostdriver
 spec:
   imageTagMirrors:
-    - source: nvcr.io/nvidia/doca/hostdriver
+    - source: ${SIMULATED_DPU_HOSTDRIVER_SOURCE_REPO}
       mirrors:
         - ${SIMULATED_DPU_HOSTDRIVER_IMAGE_REPO}
       mirrorSourcePolicy: NeverContactSource
