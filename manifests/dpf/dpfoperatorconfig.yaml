@@ -12,7 +12,7 @@ spec:
   multus:
     disable: true
   cniInstaller:
-    disable: true
+    ${SIMULATED_DPU_CNI_INSTALLER_CONFIG}
   networking:
     controlPlaneMTU: ${NODES_MTU}
     highSpeedMTU: ${NODES_MTU}
