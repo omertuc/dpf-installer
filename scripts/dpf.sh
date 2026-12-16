@@ -42,10 +42,17 @@ if is_zero_trust; then
 
   apply_manifest "$(manifest dpf/zero-trust/bmc-shared-password.yaml)"
 
-  apply_zero_trust_bootstrap_auth
+  apply_dpu_bootstrap_auth
 
   export SKIP_DPU_NODE_DISCOVERY=false
   [[ "$ZT_DPU_DISCOVERY_MODE" == "static" ]] && SKIP_DPU_NODE_DISCOVERY=true
+elif [[ "${DPF_SIM_DPU_AGENT_BOOTSTRAP_AUTH:-false}" == true ]]; then
+  if ! is_simulated_dpus || [[ "${DPF_VERSION#v}" != 26.8.0 ]]; then
+    die 'DPF_SIM_DPU_AGENT_BOOTSTRAP_AUTH requires simulated DPUs and stock DPF 26.8.0'
+  fi
+  # The stock agent authenticates to the management API with a per-DPU
+  # bootstrap token, even in host-trusted mode.
+  apply_dpu_bootstrap_auth
 fi
 
 # DPF v26.4 has no deploymentMode field; newer CRDs require it at creation.

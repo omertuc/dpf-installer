@@ -1800,11 +1800,10 @@ kube_apiserver_clusteroperator_healthy() {
   [[ "$avail" == "True" && "$prog" == "False" && "$degr" == "False" ]]
 }
 
-# Zero Trust DPUs bootstrap-join the hosted cluster with a kube-apiserver
-# bootstrap token rather than a host-signed CSR. This patch is cluster-wide
-# and triggers a kube-apiserver rollout; it is applied once and left in place.
-apply_zero_trust_bootstrap_auth() {
-  local patch_file enabled
+# Enable DPF bootstrap credentials on the management API, then wait for the
+# updated static pods. The patch is cluster-wide and is left in place.
+apply_dpu_bootstrap_auth() {
+  local patch_file enabled previous_revision
   patch_file="$(manifest dpf/zero-trust/kube-apiserver-bootstrap-auth.patch.yaml)"
   enabled=$(oc get kubeapiserver cluster \
     -o 'jsonpath={.spec.unsupportedConfigOverrides.apiServerArguments.enable-bootstrap-token-auth[0]}' \
@@ -1815,12 +1814,17 @@ apply_zero_trust_bootstrap_auth() {
     return 0
   fi
 
-  log "Enabling kube-apiserver bootstrap-token authentication for Zero Trust DPU agents"
+  previous_revision=$(oc get kubeapiserver cluster -o jsonpath='{.status.latestAvailableRevision}')
+  [[ $previous_revision =~ ^[0-9]+$ ]] || die 'Cannot determine the current kube-apiserver revision'
+  log "Enabling management kube-apiserver bootstrap-token authentication for DPU agents"
   oc patch kubeapiserver cluster --type=merge --patch-file "$patch_file"
 
-  log "Waiting up to ${WAIT_HOSTED}s for the kube-apiserver ClusterOperator rollout"
+  log "Waiting up to ${WAIT_HOSTED}s for a new kube-apiserver revision on all control-plane nodes"
   local start=$SECONDS
-  while ! kube_apiserver_clusteroperator_healthy; do
+  until oc --request-timeout=10s get kubeapiserver cluster -o json | jq -e --argjson previous "$previous_revision" '
+      .status as $s | ($s.latestAvailableRevision > $previous) and
+      (($s.nodeStatuses // []) | length > 0 and all(.[]; .currentRevision == $s.latestAvailableRevision))' >/dev/null &&
+    kube_apiserver_clusteroperator_healthy; do
     if ((SECONDS - start >= WAIT_HOSTED)); then
       oc get clusteroperator kube-apiserver || true
       die "kube-apiserver rollout did not complete after enabling bootstrap-token authentication"
