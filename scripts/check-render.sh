@@ -148,7 +148,16 @@ grep -F -q "end: $((NUM_VFS - 1))" "$sriov_config" || die "NodeSRIOVDevicePlugin
 # host-trusted manifests only appear with SIMULATED_DPUS_ONLY=true.
 dpfconfig="${GENERATED_DIR}/dpf/dpfoperatorconfig.yaml"
 if is_simulated_dpus; then
-  grep -F -q "image: ${SIMULATED_DPU_OVS_CNI_IMAGE}" "$dpfconfig" || die "Simulated DPU ovs-cni image was not rendered"
+  if [[ -n "${SIMULATED_DPU_CNI_INSTALLER_IMAGE:-}" ]]; then
+    cni_installer=$(grep -A3 '^  cniInstaller:$' "$dpfconfig")
+    grep -Fxq '    disable: false' <<<"$cni_installer" || die 'Simulated DPU CNI installer was not enabled'
+    grep -Fxq "      image: ${SIMULATED_DPU_CNI_INSTALLER_IMAGE}" <<<"$cni_installer" || die 'Simulated DPU CNI installer image was not rendered'
+    if grep -q '^  ovsCNI:' "$dpfconfig"; then
+      die 'Legacy ovsCNI rendered alongside the simulator CNI installer'
+    fi
+  else
+    grep -F -q "image: ${SIMULATED_DPU_OVS_CNI_IMAGE}" "$dpfconfig" || die "Simulated DPU ovs-cni image was not rendered"
+  fi
   grep -F -q "simulateDPU: true" "$ovn" || die "Simulated DPU OVN simulateDPU was not rendered"
   grep -F -q "isRdma: false" "$sriov_config" || die "Simulated DPU SR-IOV pool still requests RDMA"
 else
