@@ -761,7 +761,8 @@ configure_simulated_bfb_registry() {
 }
 
 configure_simulated_bfb_registry_dns() (
-  local ns=dpf-operator-system name=bfb-registry ca node port url deadline status
+  local ns=dpf-operator-system name=bfb-registry ca node port url deadline status candidate nodes
+  local -A last_result=()
   local conf=/etc/dpusimaas/dnsmasq.conf record=/etc/dpusimaas/bfb-registry.host-record.conf
   require_cmds curl dnsmasq systemctl
   [[ -w "$conf" ]] || die 'Stable BFB DNS requires running the installer on the private-LAN simulator hypervisor'
@@ -788,11 +789,31 @@ configure_simulated_bfb_registry_dns() (
   trap 'rm -f -- "$ca"' EXIT
   deadline=$((SECONDS + WAIT_SHORT))
   while ((SECONDS < deadline)); do
-    if oc get configmap dpf-ca-trust-bundle -n "$ns" -o jsonpath='{.data.ca\.crt}' > "$ca" && [[ -s "$ca" ]] &&
-       status=$(curl -s --max-time 6 --cacert "$ca" --resolve "${name}:${port}:${node}" -o /dev/null -w '%{http_code}' "$url/") &&
-       [[ "$status" =~ ^(2[0-9][0-9]|403|404)$ ]]; then
-      log "Verified BFB registry TLS at ${url} via management worker ${node}"
-      return 0
+    if oc --request-timeout=8s get configmap dpf-ca-trust-bundle -n "$ns" -o jsonpath='{.data.ca\.crt}' > "$ca" && [[ -s "$ca" ]] &&
+       nodes=$(oc --request-timeout=8s get nodes -l dpf-sim/storage=true -o json | jq -r '
+         .items[] | select(any(.status.conditions[]; .type=="Ready" and .status=="True")) |
+         .status.addresses[] | select(.type=="InternalIP" and (.address|test("^[0-9.]+$"))) | .address'); then
+      # A Ready node can still have a bad NodePort path. Keep the signed DNS
+      # identity, but try another Ready storage worker before failing.
+      for candidate in $nodes; do
+        ((SECONDS < deadline)) || break
+        if status=$(curl --silent --show-error --noproxy '*' --connect-timeout 3 --max-time 6 --cacert "$ca" \
+          --resolve "${name}:${port}:${candidate}" -o /dev/null -w '%{http_code}' "$url/" 2>&1) &&
+          [[ "$status" =~ ^(2[0-9][0-9]|403|404)$ ]]; then
+          if [[ $candidate != "$node" ]]; then
+            printf 'host-record=%s,%s,60\n' "$name" "$candidate" > "$record"
+            dnsmasq --test --conf-file="$conf"
+            systemctl restart dpusimaas-dnsmasq.service
+            systemctl is-active --quiet dpusimaas-dnsmasq.service
+          fi
+          log "Verified BFB registry TLS at ${url} via management worker ${candidate}"
+          return 0
+        fi
+        if [[ ${last_result[$candidate]:-} != "$status" ]]; then
+          log "BFB registry probe at ${candidate}:${port}: ${status}"
+          last_result[$candidate]=$status
+        fi
+      done
     fi
     sleep 5
   done
