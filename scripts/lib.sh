@@ -795,7 +795,10 @@ configure_simulated_bfb_registry_dns() (
   set_simulated_bfb_registry_url "$url"
   ca=$(mktemp)
   trap 'rm -f -- "$ca"' EXIT
-  deadline=$((SECONDS + WAIT_SHORT))
+  # The controller Deployment can be Ready before its replacement registry
+  # pod is Ready and before OVN has programmed the NodePort backend.
+  log "Waiting up to ${WAIT_MEDIUM}s for the HTTPS BFB registry NodePort"
+  deadline=$((SECONDS + WAIT_MEDIUM))
   while ((SECONDS < deadline)); do
     if oc --request-timeout=8s get configmap dpf-ca-trust-bundle -n "$ns" -o jsonpath='{.data.ca\.crt}' > "$ca" && [[ -s "$ca" ]] &&
        nodes=$(oc --request-timeout=8s get nodes -l dpf-sim/storage=true -o json | jq -r '
@@ -825,6 +828,9 @@ configure_simulated_bfb_registry_dns() (
     fi
     sleep 5
   done
+  oc --request-timeout=8s -n "$ns" get pod "$name" -o wide || true
+  oc --request-timeout=8s -n "$ns" get endpointslice -l "kubernetes.io/service-name=${name}" -o json \
+    | jq -c '.items[] | {name:.metadata.name,ports:.ports,endpoints:[.endpoints[]? | {addresses,nodeName,conditions}]}' || true
   die 'Could not verify the DPF HTTPS BFB registry DNS name with its published CA'
 )
 
