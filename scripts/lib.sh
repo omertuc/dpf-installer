@@ -769,7 +769,8 @@ configure_simulated_bfb_registry() {
 }
 
 configure_simulated_bfb_registry_dns() (
-  local ns=dpf-operator-system name=bfb-registry ca node port url deadline status candidate nodes
+  local ns=dpf-operator-system name=bfb-registry service=bfb-registry-sim-https
+  local ca node port url deadline status candidate nodes
   local -A last_result=()
   local conf=/etc/dpusimaas/dnsmasq.conf record=/etc/dpusimaas/bfb-registry.host-record.conf
   require_cmds curl dnsmasq systemctl
@@ -779,8 +780,17 @@ configure_simulated_bfb_registry_dns() (
   node=$(oc get nodes -l dpf-sim/storage=true -o json | jq -er '
     [.items[] | select(any(.status.conditions[]; .type == "Ready" and .status == "True")) |
      .status.addresses[] | select(.type == "InternalIP" and (.address|test("^[0-9.]+$"))) | .address][0]')
-  port=$(oc get service bfb-registry -n "$ns" -o jsonpath='{.spec.ports[?(@.name=="https")].nodePort}')
-  [[ "$port" =~ ^[0-9]+$ ]] || die 'BFB registry has no HTTPS NodePort'
+  # Stock DPF 26.8 owns its Service with the provisioning leader Pod and
+  # does not persist the port across recreation. Use an independent Service
+  # with the same backend selector and HTTPS target, as for legacy HTTP.
+  oc get service "$name" -n "$ns" -o json | jq -e --arg service "$service" '
+    select(.spec.selector | length > 0)
+    | {apiVersion:"v1",kind:"Service",metadata:{name:$service,namespace:.metadata.namespace},
+       spec:{type:"NodePort",externalTrafficPolicy:"Cluster",selector:.spec.selector,
+             ports:[.spec.ports[] | select(.name=="https") | {name,port,targetPort,protocol}]}}
+    | select(.spec.ports | length == 1)' | oc apply -f -
+  port=$(oc get service "$service" -n "$ns" -o jsonpath='{.spec.ports[?(@.name=="https")].nodePort}')
+  [[ "$port" =~ ^[0-9]+$ ]] || die 'Simulated BFB registry has no HTTPS NodePort'
   local config="host-record=${name},${node},60" include="conf-file=${record}"
   if ! grep -Fxq "$config" "$record" 2>/dev/null || ! grep -Fxq "$include" "$conf"; then
     printf '%s\n' "$config" > "$record"
@@ -829,7 +839,8 @@ configure_simulated_bfb_registry_dns() (
     sleep 5
   done
   oc --request-timeout=8s -n "$ns" get pod "$name" -o wide || true
-  oc --request-timeout=8s -n "$ns" get endpointslice -l "kubernetes.io/service-name=${name}" -o json \
+  oc --request-timeout=8s -n "$ns" get service "$name" "$service" -o wide || true
+  oc --request-timeout=8s -n "$ns" get endpointslice -l "kubernetes.io/service-name=${service}" -o json \
     | jq -c '.items[] | {name:.metadata.name,ports:.ports,endpoints:[.endpoints[]? | {addresses,nodeName,conditions}]}' || true
   die 'Could not verify the DPF HTTPS BFB registry DNS name with its published CA'
 )
